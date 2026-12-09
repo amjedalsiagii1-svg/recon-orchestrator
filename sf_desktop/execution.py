@@ -1,0 +1,439 @@
+"""Auditable, allowlisted assessment commands for SF.
+
+No shell is used. Network checks require an explicit authorization assertion,
+an immutable private/local scope policy, and a target fully contained in it.
+The only network profiles here are bounded Nmap host discovery and TCP
+connect/service identification; no scripts, credentials, exploitation, UDP,
+stealth, or exhaustive-port profiles are exposed.
+"""
+from __future__ import annotations
+
+import hashlib
+import ipaddress
+import json
+import re
+import shlex
+import shutil
+import subprocess
+import time
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from typing import Any, Callable, Sequence
+
+from sf_desktop.scope_guard import ScopePolicy, validate_scope_entry
+from sf_desktop.storage import SFStore, StoreError
+
+
+MAX_OUTPUT_BYTES = 256 * 1024
+DEFAULT_LOCAL_TIMEOUT = 8.0
+MAX_NETWORK_TIMEOUT = 180.0
+LOCAL_CHECKS: dict[str, dict[str, Any]] = {
+    "network.interfaces": {
+        "phase_id": "p1",
+        "title": "واجهات الشبكة والعناوين",
+        "program": "ip",
+        "arguments": ("-j", "address", "show"),
+        "purpose": "قراءة الواجهات وعناوين IP وأقنعة الشبكات المسجلة محلياً.",
+        "expected": [
+            "JSON array containing interface names and address records.",
+            "A successful empty/partial result is not proof that no network exists.",
+        ],
+        "success_next": "قارن العنوان والبادئة بالمسار الافتراضي قبل تحديد أي نطاق.",
+        "failure_next": "تحقق من تثبيت iproute2 وصلاحية قراءة معلومات الواجهات، ثم أعد المحاولة.",
+    },
+    "network.routes": {
+        "phase_id": "p1",
+        "title": "جدول المسارات",
+        "program": "ip",
+        "arguments": ("-j", "route", "show", "table", "main"),
+        "purpose": "قراءة المسارات المحلية لتحديد الواجهة والبوابة الفعليتين دون تخمين عنوان البوابة.",
+        "expected": [
+            "JSON route records; a default route may include gateway and dev.",
+            "No default route can be a valid offline or restricted-network state.",
+        ],
+        "success_next": "اربط المسار الافتراضي بعنوان الواجهة المطابق؛ لا تستنتج بوابة .1 من عنوان الجهاز.",
+        "failure_next": "راجع توفر iproute2 وحالة الواجهات، وسجّل أن البوابة غير معروفة بدلاً من تخمينها.",
+    },
+    "network.neighbors": {
+        "phase_id": "p3",
+        "title": "ذاكرة الجوار المحلية",
+        "program": "ip",
+        "arguments": ("-j", "neigh", "show"),
+        "purpose": "قراءة سجلات ARP/NDP التي يحتفظ بها النظام مسبقاً دون إرسال طلبات اكتشاف.",
+        "expected": [
+            "JSON neighbor records with destination, interface, MAC and state when cached.",
+            "An empty cache is inconclusive and does not mean the network has no devices.",
+        ],
+        "success_next": "طابق كل سجل مع الواجهة والنطاق المعتمد، وميّز السجلات القديمة عن النشطة.",
+        "failure_next": "تحقق من iproute2؛ لا تستبدل القراءة السلبية بفحص نشط قبل اعتماد النطاق.",
+    },
+    "network.listeners": {
+        "phase_id": "p1",
+        "title": "مقابس الاستماع المحلية",
+        "program": "ss",
+        "arguments": ("-H", "-lntu"),
+        "purpose": "قراءة مقابس TCP/UDP المحلية المستمعة أو المرتبطة على جهاز التقييم فقط.",
+        "expected": [
+            "Rows showing protocol, state, local bind address and port.",
+            "No rows means no matching listening sockets were returned at collection time.",
+        ],
+        "success_next": "اربط المقبس بعملية الخدمة محلياً عند الحاجة، ثم قيّم عنوان الربط والجدار الناري.",
+        "failure_next": "تحقق من توفر ss ونسخة iproute2؛ لا تستنتج أن الجهاز خالٍ من الخدمات.",
+    },
+}
+
+
+@dataclass(frozen=True)
+class ExecutionResult:
+    run_id: int
+    check_id: str
+    phase_id: str
+    status: str
+    executed: bool
+    command: str
+    argv: tuple[str, ...]
+    started_at: str
+    finished_at: str
+    duration_ms: int
+    return_code: int | None
+    stdout: str
+    stderr: str
+    purpose: str
+    expected: tuple[str, ...]
+    interpretation: str
+    next_step: str
+    output_sha256: str
+
+
+ProcessRunner = Callable[[Sequence[str], float], subprocess.CompletedProcess[str]]
+
+
+def _utc_now() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="milliseconds")
+
+
+def _redact(text: str) -> str:
+    """Remove common secret-bearing values before local persistence/reporting."""
+    patterns = (
+        (r"(?im)^(authorization|proxy-authorization)\s*:\s*.*$", r"\1: [REDACTED]"),
+        (r"(?im)^(cookie|set-cookie)\s*:\s*.*$", r"\1: [REDACTED]"),
+        (r"(?i)\b(password|passwd|token|secret|api[_-]?key)\s*([=:])\s*([^\s,;]+)", r"\1\2[REDACTED]"),
+    )
+    result = text
+    for pattern, replacement in patterns:
+        result = re.sub(pattern, replacement, result)
+    return result
+
+
+def _bounded_text(value: str, maximum: int = MAX_OUTPUT_BYTES) -> str:
+    encoded = value.encode("utf-8", errors="replace")
+    if len(encoded) <= maximum:
+        return value
+    clipped = encoded[:maximum].decode("utf-8", errors="ignore")
+    return clipped + "\n[SF: output truncated at configured safety limit]"
+
+
+def _default_process_runner(
+    argv: Sequence[str], timeout: float
+) -> subprocess.CompletedProcess[str]:
+    """Run a prebuilt argument vector; shell execution is intentionally impossible."""
+    return subprocess.run(
+        list(argv),
+        shell=False,
+        check=False,
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=timeout,
+        env={
+            "PATH": "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+            "LC_ALL": "C",
+            "LANG": "C",
+        },
+        close_fds=True,
+    )
+
+
+class CommandExecutor:
+    """Execute only named local checks or two bounded, authorized Nmap profiles."""
+
+    def __init__(
+        self,
+        store: SFStore,
+        session_id: str,
+        *,
+        scope: ScopePolicy | None = None,
+        authorization_confirmed: bool = False,
+        process_runner: ProcessRunner = _default_process_runner,
+    ) -> None:
+        self.store = store
+        self.session_id = session_id
+        self.scope = scope
+        self.authorization_confirmed = authorization_confirmed is True
+        self.process_runner = process_runner
+
+    def run_local(self, check_id: str) -> ExecutionResult:
+        spec = LOCAL_CHECKS.get(check_id)
+        if spec is None:
+            raise ValueError("معرّف الفحص المحلي غير موجود في القائمة المسموحة")
+        executable = shutil.which(spec["program"])
+        argv = (executable or spec["program"], *spec["arguments"])
+        return self._execute(
+            check_id=check_id,
+            phase_id=spec["phase_id"],
+            title=spec["title"],
+            argv=argv,
+            target=None,
+            timeout=DEFAULT_LOCAL_TIMEOUT,
+            purpose=spec["purpose"],
+            expected=tuple(spec["expected"]),
+            success_next=spec["success_next"],
+            failure_next=spec["failure_next"],
+            metadata={"execution_class": "local-read-only"},
+        )
+
+    def run_host_discovery(self, network: str) -> ExecutionResult:
+        self._require_authorized_network(network)
+        executable = shutil.which("nmap")
+        argv = (
+            executable or "nmap",
+            "-sn",
+            "-T2",
+            "--max-retries", "1",
+            "--host-timeout", "45s",
+            "--max-rate", "20",
+            "-oX", "-",
+            network,
+        )
+        return self._execute(
+            check_id="discovery.nmap-ping",
+            phase_id="p3",
+            title="اكتشاف المضيفين ضمن النطاق المعتمد",
+            argv=argv,
+            target=network,
+            timeout=90.0,
+            purpose=(
+                "تحقق محدود من استجابة المضيفين داخل CIDR المعتمد باستخدام اكتشاف Nmap "
+                "الافتراضي فقط؛ لا يستخدم قوائم كلمات أو سكربتات أو محاولات دخول."
+            ),
+            expected=(
+                "XML document with host status records.",
+                "A completed scan with zero hosts is not proof that no devices exist; "
+                "firewalls and host discovery policy can suppress responses.",
+            ),
+            success_next=(
+                "راجع الأجهزة المكتشفة ومصادرها، ثم أعد التحقق من كل عنوان قبل اختياره."
+            ),
+            failure_next=(
+                "تحقق من تثبيت Nmap والاتصال المحلي وقواعد الشبكة. لا توسّع النطاق "
+                "ولا ترفع معدل الفحص تلقائياً."
+            ),
+            metadata={
+                "execution_class": "authorized-bounded-discovery",
+                "profile": "host-discovery",
+                "max_hosts": 256,
+            },
+        )
+
+    def run_tcp_service_scan(
+        self, target: str, *, profile: str = "quick"
+    ) -> ExecutionResult:
+        profiles = {
+            "quick": {"ports": 20, "timeout": 90.0},
+            "standard": {"ports": 100, "timeout": 180.0},
+        }
+        selected = profiles.get(profile)
+        if selected is None:
+            raise ValueError("ملف الفحص غير معروف؛ الخيارات المتاحة quick أو standard")
+        self._require_authorized_target(target)
+        executable = shutil.which("nmap")
+        argv = (
+            executable or "nmap",
+            "-sT",
+            "-sV",
+            "--version-light",
+            "--top-ports", str(selected["ports"]),
+            "-T2",
+            "--max-retries", "1",
+            "--host-timeout", "90s",
+            "--max-rate", "20",
+            "-oX", "-",
+            target,
+        )
+        return self._execute(
+            check_id=f"services.nmap-{profile}",
+            phase_id="p5",
+            title=f"تحديد خدمات TCP ({profile})",
+            argv=argv,
+            target=target,
+            timeout=selected["timeout"],
+            purpose=(
+                "فحص TCP من نوع connect لعدد محدود من المنافذ الشائعة مع تعريف خدمة خفيف. "
+                "لا يشغّل NSE أو UDP أو فحص كلمات مرور أو استغلال."
+            ),
+            expected=(
+                "XML containing port states and service fingerprints when responders expose them.",
+                "No open ports is an observation limited to this profile, target, and scan time.",
+            ),
+            success_next=(
+                "راجع كل خدمة وإصدار كما اكتُشفا، ثم نفّذ فحوص تحقق منخفضة الأثر خاصة بالبروتوكول."
+            ),
+            failure_next=(
+                "تحقق من النطاق والاتصال وتوفر Nmap والمهلة. سجّل النتيجة غير المكتملة "
+                "ولا تعتبرها دليلاً على غياب الخدمات."
+            ),
+            metadata={
+                "execution_class": "authorized-bounded-service-identification",
+                "profile": profile,
+                "top_ports": selected["ports"],
+            },
+        )
+
+    def _require_authorized_target(self, target: str) -> None:
+        if not self.authorization_confirmed:
+            raise PermissionError("يلزم تأكيد ملكية الشبكة أو وجود تفويض صريح قبل أي فحص شبكي")
+        if self.scope is None:
+            raise PermissionError("لا توجد سياسة نطاق معتمدة في الجلسة")
+        check = self.scope.authorize_target(target)
+        if not check.allowed:
+            raise PermissionError(f"رفض النطاق: {check.reason}")
+
+    def _require_authorized_network(self, network: str) -> None:
+        if not self.authorization_confirmed:
+            raise PermissionError("يلزم تأكيد ملكية الشبكة أو وجود تفويض صريح قبل أي فحص شبكي")
+        if self.scope is None:
+            raise PermissionError("لا توجد سياسة نطاق معتمدة في الجلسة")
+        check = self.scope.authorize_network(network)
+        if not check.allowed:
+            raise PermissionError(f"رفض النطاق: {check.reason}")
+
+    def _execute(
+        self,
+        *,
+        check_id: str,
+        phase_id: str,
+        title: str,
+        argv: Sequence[str],
+        target: str | None,
+        timeout: float,
+        purpose: str,
+        expected: tuple[str, ...],
+        success_next: str,
+        failure_next: str,
+        metadata: dict[str, Any],
+    ) -> ExecutionResult:
+        if timeout <= 0 or timeout > MAX_NETWORK_TIMEOUT:
+            raise ValueError("مهلة التنفيذ خارج الحدود المسموحة")
+        session = self.store.get_session(self.session_id)
+        if session is None or session.get("status") != "open":
+            raise StoreError("لا يمكن تنفيذ فحص في جلسة غير موجودة أو مغلقة")
+
+        started_at = _utc_now()
+        start_clock = time.monotonic()
+        safe_argv = tuple(str(part) for part in argv)
+        command = shlex.join(safe_argv)
+        run_id = self.store.start_command_run(
+            self.session_id,
+            phase_id=phase_id,
+            check_id=check_id,
+            title=title,
+            target=target,
+            argv=list(safe_argv),
+            started_at=started_at,
+            timeout_seconds=timeout,
+            purpose=purpose,
+            expected=list(expected),
+            metadata=metadata,
+        )
+
+        raw_stdout = ""
+        raw_stderr = ""
+        return_code: int | None = None
+        status = "failed"
+        error: str | None = None
+        try:
+            completed = self.process_runner(safe_argv, timeout)
+            raw_stdout = completed.stdout or ""
+            raw_stderr = completed.stderr or ""
+            return_code = int(completed.returncode)
+            status = "success" if return_code == 0 else "failed"
+        except subprocess.TimeoutExpired as exc:
+            raw_stdout = exc.stdout.decode("utf-8", "replace") if isinstance(exc.stdout, bytes) else (exc.stdout or "")
+            raw_stderr = exc.stderr.decode("utf-8", "replace") if isinstance(exc.stderr, bytes) else (exc.stderr or "")
+            status = "timeout"
+            error = f"انتهى وقت التنفيذ المحدد ({timeout:g} ثانية)."
+        except FileNotFoundError as exc:
+            raw_stderr = str(exc)
+            status = "failed"
+            error = "الأداة المطلوبة غير مثبتة أو غير موجودة في PATH."
+        except OSError as exc:
+            raw_stderr = str(exc)
+            status = "failed"
+            error = f"تعذر تشغيل الأمر: {exc}"
+
+        elapsed_ms = int((time.monotonic() - start_clock) * 1000)
+        finished_at = _utc_now()
+        redacted_stdout = _bounded_text(_redact(raw_stdout))
+        redacted_stderr = _bounded_text(_redact(raw_stderr))
+        digest = hashlib.sha256(
+            (raw_stdout + "\0" + raw_stderr).encode("utf-8", errors="replace")
+        ).hexdigest()
+
+        if status == "success":
+            interpretation = (
+                "اكتمل تنفيذ الأمر بنجاح على مستوى العملية (exit code 0). "
+                "هذا لا يعني أن الشبكة أو الهدف آمن؛ يجب تفسير بيانات الخرج."
+            )
+            next_step = success_next
+        elif status == "timeout":
+            interpretation = error or "انتهت المهلة؛ النتيجة غير مكتملة ولا تُفسر كنجاح أو فشل أمني."
+            next_step = failure_next
+        else:
+            interpretation = error or (
+                f"انتهت العملية برمز خروج {return_code}; راجع stderr وسياق التنفيذ."
+            )
+            next_step = failure_next
+
+        if error and error not in redacted_stderr:
+            redacted_stderr = (redacted_stderr + "\n" + error).strip()
+            redacted_stderr = _bounded_text(redacted_stderr)
+
+        self.store.finish_command_run(
+            run_id,
+            status=status,
+            finished_at=finished_at,
+            duration_ms=elapsed_ms,
+            return_code=return_code,
+            stdout=redacted_stdout,
+            stderr=redacted_stderr,
+            output_sha256=digest,
+            interpretation=interpretation,
+            next_step=next_step,
+        )
+        return ExecutionResult(
+            run_id=run_id,
+            check_id=check_id,
+            phase_id=phase_id,
+            status=status,
+            executed=True,
+            command=command,
+            argv=safe_argv,
+            started_at=started_at,
+            finished_at=finished_at,
+            duration_ms=elapsed_ms,
+            return_code=return_code,
+            stdout=redacted_stdout,
+            stderr=redacted_stderr,
+            purpose=purpose,
+            expected=expected,
+            interpretation=interpretation,
+            next_step=next_step,
+            output_sha256=digest,
+        )
+
+
+def local_check_ids() -> tuple[str, ...]:
+    """Return check IDs exposed by this module; callers cannot supply shell text."""
+    return tuple(LOCAL_CHECKS)
