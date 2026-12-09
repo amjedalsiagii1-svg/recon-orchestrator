@@ -645,7 +645,17 @@ class MainWindow(QMainWindow):
             )
             profile = self.network_profile.currentText()
             interface_text = "، ".join(
-                f"{item['name']} ({item['state']})" for item in snapshot.interfaces
+                (
+                    f"{item['name']} ({item['state']})"
+                    + (
+                        " [" + "، ".join(
+                            detail.get("network") or detail.get("address", "عنوان غير معروف")
+                            for detail in item.get("address_details", [])
+                        ) + "]"
+                        if item.get("address_details") else ""
+                    )
+                )
+                for item in snapshot.interfaces
             ) or "لا توجد واجهات في نتيجة الجمع"
             self._add_evidence_once(
                 source="workflow",
