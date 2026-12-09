@@ -79,7 +79,7 @@ def test_full_eight_step_workflow_produces_evidence_plan_and_report(
     monkeypatch.setattr(
         window_module,
         "collect_neighbor_snapshot",
-        lambda: NeighborSnapshot(
+        lambda command_runner=None: NeighborSnapshot(
             collected_at="2026-12-10T00:01:00+00:00",
             devices=({
                 "ip": "192.168.8.1",
