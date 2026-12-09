@@ -669,6 +669,7 @@ class MainWindow(QMainWindow):
             self.scope_values.append(check.normalized)
             self.scope_input.clear()
             self._refresh_scope_view()
+            self._refresh_services_view()
         except (ValueError, StoreError, OSError) as exc:
             QMessageBox.warning(self, "تعذر حفظ النطاق", str(exc))
 
@@ -1071,13 +1072,12 @@ class MainWindow(QMainWindow):
         for position, button in enumerate(self.nav_buttons):
             button.setChecked(position == index)
         self.previous_button.setEnabled(index > 0)
-        self.next_button.setText("مراجعة نهائية" if index == 7 else "التالي")
+        self.next_button.setVisible(index < 7)
+        self.next_button.setText("التالي")
 
     def _next_step(self) -> None:
-        if self.current_step == 7:
-            self._run_quality_review()
-            return
-        self._go_step(self.current_step + 1)
+        if self.current_step < 7:
+            self._go_step(self.current_step + 1)
 
 
 def create_main_window() -> MainWindow:
