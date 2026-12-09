@@ -122,6 +122,7 @@ def test_report_includes_imported_assets_services_and_provenance(tmp_path):
     assert "asset.local" in content
     assert "inventory.xml" in content
     assert "Web" in content
+    assert "عنوان الربط المحلي: 0.0.0.0" in content
     assert "سجل ملفات الاستيراد" in content
 
 
