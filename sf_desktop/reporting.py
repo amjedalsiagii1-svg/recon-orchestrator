@@ -19,7 +19,7 @@ from sf_desktop.environment import PROJECT_ROOT
 from sf_desktop.storage import SFStore, StoreError
 
 
-REPORT_VERSION = "0.3"
+REPORT_VERSION = "0.4"
 MAX_REPORT_EVIDENCE = 5000
 
 
