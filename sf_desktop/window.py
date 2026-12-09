@@ -308,7 +308,7 @@ class MainWindow(QMainWindow):
             "Muted",
         ))
         self.neighbor_authorization = QCheckBox(
-            "أؤكد أن الشبكة التي أراجعها تخصني أو لدي تفويض صريح من مالكها."
+            "أؤكد أن لدي صلاحية تقييم الأجهزة التي سأضيفها لاحقاً إلى النطاق."
         )
         layout.addWidget(self.neighbor_authorization)
         self.neighbor_button = QPushButton("قراءة جدول الأجهزة المحلي")
@@ -331,10 +331,10 @@ class MainWindow(QMainWindow):
             "ويرفض أسماء المضيفين والعناوين العامة والنطاقات الواسعة.",
             "Muted",
         ))
-        self.scope_authorization = QCheckBox(
-            "أؤكد ملكيتي لهذا النطاق أو امتلاكي تفويضاً مكتوباً لتقييمه."
-        )
-        layout.addWidget(self.scope_authorization)
+        layout.addWidget(_label(
+            "يُستخدم تأكيد التفويض من الخطوة الثانية عند اعتماد أي عنوان أو شبكة هنا.",
+            "Muted",
+        ))
         row = QHBoxLayout()
         self.scope_input = QLineEdit()
         self.scope_input.setPlaceholderText("مثال: 192.168.1.10 أو 192.168.1.0/24")
@@ -622,10 +622,10 @@ class MainWindow(QMainWindow):
     def _add_scope_entry(self) -> None:
         if not self._require_session():
             return
-        if not self.scope_authorization.isChecked():
+        if not self.neighbor_authorization.isChecked():
             QMessageBox.warning(
                 self, "تأكيد التفويض مطلوب",
-                "يجب تأكيد ملكية النطاق أو وجود تفويض مكتوب قبل اعتماده.",
+                "انتقل إلى الخطوة الثانية وأكد صلاحية تقييم هذه الشبكة قبل اعتماد النطاق.",
             )
             return
         raw = self.scope_input.text().strip()
