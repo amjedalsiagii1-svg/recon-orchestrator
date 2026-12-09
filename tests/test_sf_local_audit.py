@@ -34,6 +34,14 @@ def test_parser_keeps_only_private_and_link_local_addresses():
     assert interfaces[0]["name"] == "wlan0"
     assert {item["ip"] for item in assets} == {"192.168.8.20", "fe80::1234"}
     assert assets[0]["mac"] == "aa:bb:cc:dd:ee:ff"
+    details = interfaces[0]["address_details"]
+    ipv4 = next(item for item in details if item["address"] == "192.168.8.20")
+    ipv6 = next(item for item in details if item["address"] == "fe80::1234")
+    assert ipv4["prefixlen"] == 24
+    assert ipv4["network"] == "192.168.8.0/24"
+    assert ipv4["family"] == "inet"
+    assert ipv6["prefixlen"] == 64
+    assert ipv6["network"] == "fe80::/64"
 
 
 def test_default_route_parser_extracts_gateway_and_device():
