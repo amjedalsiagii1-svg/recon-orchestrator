@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any
 
 from sf_desktop.environment import PROJECT_ROOT
+from sf_desktop.service_playbooks import build_service_playbooks
 from sf_desktop.storage import SFStore, StoreError
 
 
@@ -193,6 +194,83 @@ def _render(
         "لا يعرض هذا التقرير أوامر افتراضية على أنها نُفذت.</p>"
     )
 
+    # Service playbooks are recommendations generated from observed, authorized
+    # open TCP services. They are deliberately separate from the execution ledger.
+    playbook_cards: list[str] = []
+    playbook_status_labels = {
+        "recommended": "مقترح — لم يُنفّذ",
+        "blocked-context": "محجوب — سياق المسار غير مكتمل",
+        "unsupported": "لا توجد خطة مخصصة",
+    }
+    for plan in build_service_playbooks(services, command_runs):
+        expected_success = "".join(
+            f"<li>{_e(item)}</li>" for item in plan.get("expected_success", [])
+        )
+        expected_failure = "".join(
+            "<tr>"
+            f"<td><code>{_e(item.get('signature'))}</code></td>"
+            f"<td>{_e(item.get('meaning'))}</td>"
+            f"<td>{_e(item.get('recovery'))}</td>"
+            "</tr>"
+            for item in plan.get("expected_failure", [])
+        )
+        prerequisites = "".join(
+            f"<li>{_e(item)}</li>" for item in plan.get("prerequisites", [])
+        )
+        success_next = "".join(
+            f"<li>{_e(item)}</li>" for item in plan.get("success_next", [])
+        )
+        failure_next = "".join(
+            f"<li>{_e(item)}</li>" for item in plan.get("failure_next", [])
+        )
+        route = plan.get("route") or {}
+        route_text = (
+            f"الواجهة: {_e(route.get('interface'))} · "
+            f"عنوان المصدر: {_e(route.get('source_ip'))} · "
+            f"سجل المسار: {_e(route.get('route_lookup_run_id'))}"
+            if route else "لم يتوفر سجل مسار صالح لهذا الهدف."
+        )
+        command_html = (
+            f"<pre class='command'>{_e(plan['command'])}</pre>"
+            if plan.get("command") else
+            "<p class='muted'>لم يُنشأ أمر قابل للنسخ؛ سياق المسار غير مكتمل أو لا توجد خطة بروتوكولية معتمدة.</p>"
+        )
+        failure_table = (
+            "<table><thead><tr><th>علامة الفشل</th><th>التفسير</th><th>المعالجة المقترحة</th></tr></thead>"
+            f"<tbody>{expected_failure}</tbody></table>"
+            if expected_failure else
+            "<p class='muted'>لا توجد حالة فشل موثقة لهذا النوع من التحقق.</p>"
+        )
+        playbook_cards.append(
+            "<article class='playbook-card'>"
+            "<div class='execution-head'>"
+            f"<strong>{_e(plan.get('target'))} · {_e(plan.get('service'))} · "
+            f"{_e(plan.get('protocol'))}/{_e(plan.get('port'))}</strong>"
+            f"<span class='execution-status status-{_e(plan.get('status'))}'>"
+            f"{_e(playbook_status_labels.get(plan.get('status'), 'حالة غير معروفة'))}</span>"
+            "</div>"
+            f"<p><strong>المنتج والإصدار المرصودان:</strong> {_e(plan.get('product'))} / {_e(plan.get('version'))}</p>"
+            f"<p><strong>مصدر الدليل:</strong> {_e(plan.get('source'))} · "
+            f"<strong>آخر رصد:</strong> {_e(plan.get('observed_at'))}</p>"
+            f"<p><strong>سبب انطباق الخطة:</strong> {_e(plan.get('reason'))}</p>"
+            f"<p><strong>طريقة التحقق:</strong> {_e(plan.get('method'))}</p>"
+            f"<p><strong>الغرض:</strong> {_e(plan.get('purpose'))}</p>"
+            f"<h3>المتطلبات والسياق الشبكي</h3><ul>{prerequisites}</ul>"
+            f"<p>{route_text}</p>"
+            f"<h3>الأمر المقترح — ليس ضمن سجل التنفيذ</h3>{command_html}"
+            f"<h3>المخرجات المتوقعة عند النجاح</h3><ul>{expected_success}</ul>"
+            f"<h3>حالات الفشل وكيفية معالجتها</h3>{failure_table}"
+            f"<h3>ما بعد النجاح</h3><ul>{success_next}</ul>"
+            f"<h3>ما بعد الفشل</h3><ul>{failure_next}</ul>"
+            f"<p><strong>الأثر المتوقع:</strong> {_e(plan.get('impact'))}</p>"
+            f"<p class='muted'>{_e(plan.get('not_executed_note'))}</p>"
+            "</article>"
+        )
+    service_playbook_body = "".join(playbook_cards) or (
+        "<p class='empty'>لا توجد خدمات TCP مفتوحة من فحص مصرح يمكن بناء خطط تحقق مخصصة لها. "
+        "لن يُنشئ SF أوامر اعتماداً على أرقام المنافذ وحدها.</p>"
+    )
+
     return f"""<!doctype html>
 <html lang="ar" dir="rtl">
 <head>
@@ -235,7 +313,13 @@ th {{ color:var(--accent); background:#0c1727; }}
 .command {{ color:#9de6c0; border:1px solid #286c55; }}
 .output-grid {{ display:grid; grid-template-columns:repeat(auto-fit,minmax(260px,1fr)); gap:12px; }}
 .output-grid pre {{ max-height:360px; overflow:auto; }}
-.execution-card h3 {{ font-size:14px; margin:14px 0 6px; color:#b9c9dc; }}
+.execution-card h3, .playbook-card h3 {{ font-size:14px; margin:14px 0 6px; color:#b9c9dc; }}
+.playbook-card {{ border:1px solid var(--line); border-radius:12px; padding:16px; margin:14px 0; background:#0c1727; break-inside:avoid; }}
+.status-recommended {{ color:#8ee4d5; background:#173b43; }}
+.status-blocked-context {{ color:#f3d28d; background:#3d321d; }}
+.status-unsupported {{ color:#c4cbd5; background:#273142; }}
+.playbook-card table {{ margin:10px 0; }}
+.playbook-card .command {{ color:#9de6c0; border:1px solid #286c55; }}
 .execution-card p,.execution-card li {{ overflow-wrap:anywhere; }}
 .payload-row td {{ padding-top:0; }}
 summary {{ cursor:pointer; color:var(--muted); }}
@@ -290,6 +374,11 @@ footer {{ color:var(--muted); text-align:center; font-size:12px; padding:18px; }
     <thead><tr><th>المصدر</th><th>التاريخ</th><th>نوع المصدر</th><th>الأصول</th><th>الخدمات</th><th>المستبعدة</th><th>تأكيد التفويض</th><th>وقت التأكيد</th><th>SHA-256</th></tr></thead>
     <tbody>{import_rows}</tbody>
   </table>
+</section>
+<section class="panel">
+  <h2>خطط التحقق المقترحة حسب الخدمات المرصودة</h2>
+  <p class="muted">تُبنى هذه الخطط من اسم الخدمة والبروتوكول والهدف ومصدر فحص مصرح، وليس من رقم المنفذ وحده. الأوامر أدناه مقترحة ولم تُنفّذ. اقرأ المتطلبات وسجل المسار وحالات الفشل قبل تشغيل أي أمر يدوياً.</p>
+  {service_playbook_body}
 </section>
 <section class="panel">
   <h2>سجل تنفيذ الفحوص والأوامر</h2>
