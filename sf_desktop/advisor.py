@@ -169,3 +169,100 @@ def recommendations_for_evidence(
 def commands_for_report() -> tuple[SafeCommand, ...]:
     """Return the fixed local read-only command catalog."""
     return SAFE_COMMANDS
+
+def review_local_services(services: list[dict[str, Any]]) -> list[dict[str, str]]:
+    """Explain local socket bindings without labeling them as vulnerabilities.
+
+    The review is deliberately limited to observed bind addresses. It does not
+    test reachability, infer product vulnerabilities, or contact any host.
+    """
+    import ipaddress
+
+    reviews: list[dict[str, str]] = []
+    wildcard_values = {"0.0.0.0", "::", "*"}
+    for service in services:
+        protocol = str(service.get("protocol", "")).upper()
+        port = str(service.get("port", "—"))
+        extra = str(service.get("extra_info") or "")
+        marker = "عناوين الربط المحلية:"
+        single_marker = "عنوان الربط المحلي:"
+        if marker in extra:
+            raw_addresses = extra.split(marker, 1)[1]
+        elif single_marker in extra:
+            raw_addresses = extra.split(single_marker, 1)[1]
+        else:
+            raw_addresses = ""
+        addresses = [
+            value.strip().strip("[]")
+            for value in raw_addresses.replace(";", "،").split("،")
+            if value.strip()
+        ]
+
+        normalized: list[str] = []
+        for value in addresses:
+            candidate = value.split("%", 1)[0]
+            try:
+                normalized.append(str(ipaddress.ip_address(candidate)))
+            except ValueError:
+                normalized.append(candidate)
+
+        if any(value in wildcard_values for value in normalized):
+            title = f"المنفذ {port}/{protocol} مربوط على جميع الواجهات"
+            detail = (
+                "أظهر النظام عنوان ربط عاماً (wildcard) لهذا المقبس المحلي. "
+                "هذا لا يثبت إمكانية الوصول من الشبكة أو الإنترنت، ولا يعني وجود ثغرة."
+            )
+            action = (
+                "تحقق من أن الخدمة تحتاج فعلاً إلى الاستماع على جميع واجهات الجهاز، "
+                "ثم راجع إعدادات الخدمة وقواعد الجدار الناري وفق سياسة مالك الجهاز."
+            )
+            classification = "مراجعة إعداد"
+        elif normalized and all(
+            _is_loopback_address(value) for value in normalized
+        ):
+            title = f"المنفذ {port}/{protocol} محصور بواجهة loopback"
+            detail = (
+                "عناوين الربط المرصودة محلية للجهاز؛ لم يُجر اختبار وصول من جهاز آخر."
+            )
+            action = (
+                "احتفظ بهذا الربط إذا كانت الخدمة للاستخدام المحلي فقط، "
+                "وأعد المراجعة إذا كان لها مستخدمون عبر الشبكة."
+            )
+            classification = "محلي فقط"
+        elif normalized:
+            title = f"المنفذ {port}/{protocol} مربوط بعنوان محدد"
+            detail = (
+                "أظهر النظام عنوان واجهة محدداً. هذه معلومة إعداد وليست حكماً "
+                "على قابلية الوصول أو وجود ثغرة."
+            )
+            action = (
+                "طابق عنوان الربط مع واجهة الاستخدام المقصودة وسياسة الشبكة "
+                "وقواعد الجدار الناري."
+            )
+            classification = "عنوان محدد"
+        else:
+            title = f"المنفذ {port}/{protocol} يحتاج إلى مراجعة عنوان الربط"
+            detail = "لم تتوفر صيغة عنوان ربط يمكن تصنيفها من بيانات المقبس المحلية."
+            action = "أعد قراءة معلومات المقبس محلياً أو تحقق يدوياً من إعداد الخدمة."
+            classification = "غير محدد"
+
+        reviews.append({
+            "protocol": protocol,
+            "port": port,
+            "title": title,
+            "detail": detail,
+            "action": action,
+            "classification": classification,
+            "addresses": "، ".join(normalized) if normalized else "غير متاح",
+        })
+    return reviews
+
+
+def _is_loopback_address(value: str) -> bool:
+    import ipaddress
+
+    try:
+        return ipaddress.ip_address(value).is_loopback
+    except ValueError:
+        return False
+
