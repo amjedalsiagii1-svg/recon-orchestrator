@@ -918,23 +918,24 @@ class MainWindow(QMainWindow):
                 f"خوادم DNS: {dns_text}\n"
                 "النطاق: معلومات الجهاز الحالي فقط؛ لم يتم فحص أجهزة أخرى."
             )
-            self.store.add_evidence(
-                session_id,
-                source="local-readonly",
-                category="configuration",
-                title="ملخص اتصال جهاز Kali المحلي",
-                detail=detail,
-                confidence=1.0,
-                payload={
-                    "provenance": "local-os-read-only",
-                    "verification_status": "observed-locally",
-                    "interfaces": list(snapshot.interfaces),
-                    "default_gateway": snapshot.default_gateway,
-                    "default_interface": snapshot.default_interface,
-                    "dns_servers": list(snapshot.dns_servers),
-                    "warnings": list(snapshot.warnings),
-                },
-            )
+            if not result["duplicate"]:
+                self.store.add_evidence(
+                    session_id,
+                    source="local-readonly",
+                    category="configuration",
+                    title="ملخص اتصال جهاز Kali المحلي",
+                    detail=detail,
+                    confidence=1.0,
+                    payload={
+                        "provenance": "local-os-read-only",
+                        "verification_status": "observed-locally",
+                        "interfaces": list(snapshot.interfaces),
+                        "default_gateway": snapshot.default_gateway,
+                        "default_interface": snapshot.default_interface,
+                        "dns_servers": list(snapshot.dns_servers),
+                        "warnings": list(snapshot.warnings),
+                    },
+                )
             self._refresh_inventory_tables()
             self._refresh_evidence_sessions()
             self.inventory_context.setText(
