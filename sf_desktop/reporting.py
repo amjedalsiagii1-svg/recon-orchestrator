@@ -16,7 +16,7 @@ from typing import Any
 
 from sf_desktop.environment import PROJECT_ROOT
 from sf_desktop.storage import SFStore, StoreError
-from sf_desktop.advisor import commands_for_report, recommendations_for_evidence, severity_counts
+
 
 REPORT_VERSION = "0.3"
 MAX_REPORT_EVIDENCE = 5000
@@ -102,43 +102,26 @@ def _render(
         for item in imports
     ) or "<tr><td colspan='9' class='empty'>لا توجد مصادر بيانات مسجلة.</td></tr>"
 
-    severity = severity_counts(evidence)
-    severity_labels = {
-        "critical": "حرج",
-        "high": "مرتفع",
-        "medium": "متوسط",
-        "low": "منخفض",
-        "info": "معلوماتي",
-        "unspecified": "غير محدد",
-    }
-    severity_cards = "".join(
-        f"<div class='metric'><span class='muted'>{_e(severity_labels[key])}</span>"
-        f"<strong>{severity[key]}</strong></div>"
-        for key in ("critical", "high", "medium", "low", "info", "unspecified")
-        if severity[key]
-    ) or "<p class='muted'>لا توجد درجات خطورة مسجلة.</p>"
-
-    recommendations = recommendations_for_evidence(evidence)
-    recommendation_rows = "".join(
+    scope_rows = "".join(
         "<tr>"
-        f"<td>{_e(item['priority'])}</td>"
-        f"<td>{_e(item['title'])}</td>"
-        f"<td>{_e(item['reason'])}</td>"
-        f"<td>{_e(item['action'])}</td>"
+        f"<td>{_e((item.get('payload') or {}).get('scope'))}</td>"
+        f"<td>{_e(item.get('observed_at'))}</td>"
+        "<td>تأكيد المستخدم</td>"
         "</tr>"
-        for item in recommendations
-    ) or "<tr><td colspan='4' class='empty'>تظهر التوصيات بعد تسجيل أدلة أو ملاحظات.</td></tr>"
+        for item in evidence
+        if item.get("source") == "user-approved-scope"
+    ) or "<tr><td colspan='3' class='empty'>لم يُسجل نطاق معتمد في هذه الجلسة.</td></tr>"
 
-    command_rows = "".join(
+    remediation_rows = "".join(
         "<tr>"
-        f"<td>{_e(command.title)}</td>"
-        f"<td><code>{_e(command.command)}</code></td>"
-        f"<td>{_e(command.purpose)}</td>"
-        f"<td>{_e(command.expected)}</td>"
-        f"<td>{_e(command.prerequisites)}<br>{_e(command.impact)}</td>"
+        f"<td>{_e(item.get('title'))}</td>"
+        f"<td>{_e(item.get('detail'))}</td>"
+        f"<td>{_e((item.get('payload') or {}).get('recommended_action'))}</td>"
         "</tr>"
-        for command in commands_for_report()
-    )
+        for item in evidence
+        if item.get("source") == "remediation-plan"
+        and (item.get("payload") or {}).get("status") == "planned"
+    ) or "<tr><td colspan='3' class='empty'>لم تُحفظ بنود معالجة لهذه الجلسة بعد.</td></tr>"
 
 
     return f"""<!doctype html>
@@ -228,9 +211,12 @@ footer {{ color:var(--muted); text-align:center; font-size:12px; padding:18px; }
   </table>
 </section>
 <section class="panel">
-  <h2>ملخص درجات الخطورة المدخلة</h2>
-  <p class="muted">يعرض هذا الملخص القيم المسجلة صراحةً في الأدلة، ولا ينشئ تصنيفاً تلقائياً.</p>
-  <div class="grid">{severity_cards}</div>
+  <h2>النطاق المعتمد</h2>
+  <p class="muted">العناوين أو الشبكات التي أضافها المستخدم وأكد ملكيتها أو وجود تفويض له بشأنها. لا يعني التسجيل وحده أن فحصاً قد نُفذ.</p>
+  <table>
+    <thead><tr><th>النطاق</th><th>وقت التسجيل</th><th>مصدر التأكيد</th></tr></thead>
+    <tbody>{scope_rows}</tbody>
+  </table>
 </section>
 <section class="panel">
   <h2>الأدلة والملاحظات المسجلة</h2>
@@ -243,19 +229,11 @@ footer {{ color:var(--muted); text-align:center; font-size:12px; padding:18px; }
   </table>
 </section>
 <section class="panel">
-  <h2>توصيات المراجعة والمعالجة</h2>
-  <p class="muted">توصيات إرشادية مبنية على فئة السجل ودرجته المدخلة. راجع الدليل والسياق قبل اتخاذ إجراء.</p>
+  <h2>خطة المعالجة</h2>
+  <p class="muted">بنود مرتبطة بالملاحظات التي جرى تحليلها في هذه الجلسة. هي خطوات مقترحة للمراجعة ولا تُنفذ تلقائياً.</p>
   <table>
-    <thead><tr><th>الأولوية</th><th>التوصية</th><th>سببها</th><th>الخطوة المقترحة</th></tr></thead>
-    <tbody>{recommendation_rows}</tbody>
-  </table>
-</section>
-<section class="panel">
-  <h2>أوامر تحقق محلية آمنة</h2>
-  <p class="muted">الأوامر أدناه استعلامية على جهاز Kali المحلي. لا تنفذ فحصاً على هدف بعيد ولا تغيّر إعدادات النظام. اقرأ المتطلبات والنتيجة المتوقعة قبل تشغيل أي أمر يدوياً.</p>
-  <table>
-    <thead><tr><th>الغرض</th><th>الأمر</th><th>ماذا يفعل؟</th><th>النتيجة المتوقعة</th><th>المتطلبات والأثر</th></tr></thead>
-    <tbody>{command_rows}</tbody>
+    <thead><tr><th>البند</th><th>سبب المعالجة</th><th>الإجراء المقترح</th></tr></thead>
+    <tbody>{remediation_rows}</tbody>
   </table>
 </section>
 <section class="panel">
