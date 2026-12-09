@@ -144,9 +144,13 @@ def test_network_scans_require_explicit_confirmation_and_scope(tmp_path, monkeyp
     assert "--top-ports" in scan_call
     assert "-oX" in scan_call
     assert not any(token in scan_call for token in ("--script", "-sU", "-sS", "-p-"))
-    record = store.list_command_runs(session_id)[0]
+    record = next(
+        item for item in store.list_command_runs(session_id)
+        if item["check_id"] == "services.nmap-standard"
+    )
     assert record["target"] == "192.168.8.1"
     assert record["metadata"]["profile"] == "standard"
+    assert record["metadata"]["egress_interface"] == "eth0"
 
 
 def test_host_discovery_cidr_must_be_fully_inside_scope(tmp_path, monkeypatch):
@@ -178,7 +182,12 @@ def test_host_discovery_cidr_must_be_fully_inside_scope(tmp_path, monkeypatch):
     assert discovery_call[discovery_call.index("-sn")] == "-sn"
     assert "--max-rate" in discovery_call
     assert "-oX" in discovery_call
-    assert store.list_command_runs(session_id)[0]["target"] == "192.168.8.0/24"
+    discovery_record = next(
+        item for item in store.list_command_runs(session_id)
+        if item["check_id"] == "discovery.nmap-ping"
+    )
+    assert discovery_record["target"] == "192.168.8.0/24"
+    assert discovery_record["metadata"]["egress_interface"] == "eth0"
 
 
 def test_network_executor_does_not_run_in_closed_session(tmp_path, monkeypatch):
