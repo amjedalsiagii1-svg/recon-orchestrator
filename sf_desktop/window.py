@@ -577,8 +577,7 @@ class MainWindow(QMainWindow):
             raise ValueError("الأمر غير موجود في قائمة SF المحلية المسموحة")
         result = CommandExecutor(self.store, self.session_id).run_local(check_id)
         if result.status != "success":
-            raise RuntimeError(f"{result.interpretation}
-{result.stderr}".strip())
+            raise RuntimeError(f"{result.interpretation}\\n{result.stderr}".strip())
         return result.stdout
 
     def _evidence_exists(self, source: str, title: str) -> bool:
