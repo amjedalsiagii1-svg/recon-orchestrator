@@ -85,7 +85,8 @@ def _render(
         f"<td>{_e(item.get('ip'))}</td><td>{_e(item.get('protocol'))}</td>"
         f"<td>{_e(item.get('port'))}</td><td>{_e(item.get('state'))}</td>"
         f"<td>{_e(item.get('name'))}</td><td>{_e(item.get('product'))}</td>"
-        f"<td>{_e(item.get('version'))}</td><td>{_e(item.get('source_name'))}</td></tr>"
+        f"<td>{_e(item.get('version'))}</td><td>{_e(item.get('extra_info'))}</td>"
+        f"<td>{_e(item.get('source_name'))}</td></tr>"
         for item in services
     ) or "<tr><td colspan='8' class='empty'>لا توجد خدمات مستوردة في هذه الجلسة.</td></tr>"
 
