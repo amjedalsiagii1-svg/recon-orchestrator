@@ -495,7 +495,8 @@ class MainWindow(QMainWindow):
                 authorization_confirmed=False,
             )
             profile = self.network_profile.currentText()
-            if not self._evidence_exists("workflow", "تصنيف بيئة الشبكة"):
+            profile_title = f"تصنيف بيئة الشبكة: {profile}"
+            if not self._evidence_exists("workflow", profile_title):
                 detail = (
                     f"نوع البيئة الذي حدده المستخدم: {profile}.\n"
                     f"الجهاز: {snapshot.hostname}.\n"
@@ -507,7 +508,7 @@ class MainWindow(QMainWindow):
                     self.session_id,
                     source="workflow",
                     category="configuration",
-                    title="تصنيف بيئة الشبكة",
+                    title=profile_title,
                     detail=detail,
                     confidence=0.8,
                     payload={
