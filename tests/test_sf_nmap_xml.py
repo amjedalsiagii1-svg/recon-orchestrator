@@ -74,3 +74,23 @@ def test_importer_rejects_oversized_xml():
     scope = ScopePolicy.from_values(["192.168.8.0/24"])
     with pytest.raises(NmapImportError, match="يتجاوز الحد"):
         parse_nmap_xml(b"x" * (MAX_XML_BYTES + 1), source_name="large.xml", scope=scope)
+
+
+def test_live_discovery_can_represent_zero_hosts_without_claiming_empty_network():
+    scope = ScopePolicy.from_values(["192.168.8.0/24"])
+    parsed = parse_nmap_xml(
+        b'<nmaprun scanner="nmap"><runstats><hosts up="0" down="254" total="254"/></runstats></nmaprun>',
+        source_name="Nmap host discovery 192.168.8.0/24",
+        scope=scope,
+        allow_empty_assets=True,
+    )
+    assert parsed.assets == ()
+    assert parsed.services == ()
+    assert parsed.source_name == "Nmap host discovery 192.168.8.0/24"
+
+    with pytest.raises(NmapImportError, match="لم يتم العثور"):
+        parse_nmap_xml(
+            b'<nmaprun scanner="nmap"><runstats><hosts up="0" down="254" total="254"/></runstats></nmaprun>',
+            source_name="empty.xml",
+            scope=scope,
+        )
