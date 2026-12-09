@@ -1,5 +1,7 @@
-"""Headless integration tests for the focused eight-step SF workflow."""
+"""Headless tests for SF's scope-first eight-stage assessment flow."""
 from __future__ import annotations
+
+import subprocess
 
 import pytest
 
@@ -7,8 +9,37 @@ pytest.importorskip("PySide6")
 
 from PySide6.QtWidgets import QApplication
 
+from sf_desktop.execution import CommandExecutor as RealCommandExecutor
 from sf_desktop.local_audit import LocalAuditSnapshot, NeighborSnapshot
 from sf_desktop.window import MainWindow
+
+
+DISCOVERY_XML = b"""<?xml version="1.0"?>
+<nmaprun scanner="nmap">
+  <host>
+    <status state="up"/>
+    <address addr="192.168.8.10" addrtype="ipv4"/>
+    <address addr="aa:bb:cc:dd:ee:10" addrtype="mac" vendor="Example Vendor"/>
+    <hostnames><hostname name="web-node.local" type="PTR"/></hostnames>
+  </host>
+</nmaprun>
+"""
+
+SERVICE_XML = b"""<?xml version="1.0"?>
+<nmaprun scanner="nmap">
+  <host>
+    <status state="up"/>
+    <address addr="192.168.8.10" addrtype="ipv4"/>
+    <address addr="aa:bb:cc:dd:ee:10" addrtype="mac" vendor="Example Vendor"/>
+    <ports>
+      <port protocol="tcp" portid="8080">
+        <state state="open"/>
+        <service name="http" product="Example HTTP" version="1.2"/>
+      </port>
+    </ports>
+  </host>
+</nmaprun>
+"""
 
 
 @pytest.fixture(scope="module")
@@ -37,12 +68,12 @@ def local_snapshot(command_runner=None):
         services=({
             "ip": "192.168.8.20",
             "protocol": "tcp",
-            "port": 8080,
+            "port": 631,
             "state": "listening",
             "name": "مستمع TCP محلي",
             "product": None,
             "version": None,
-            "extra_info": "عناوين الربط المحلية: 0.0.0.0، 127.0.0.1",
+            "extra_info": "عناوين الربط المحلية: 127.0.0.1",
         },),
         default_gateway="192.168.8.1",
         default_interface="eth0",
@@ -51,128 +82,222 @@ def local_snapshot(command_runner=None):
     )
 
 
-def test_window_contains_exactly_eight_steps(qapp, tmp_path, monkeypatch):
+def neighbor_snapshot(command_runner=None):
+    return NeighborSnapshot(
+        collected_at="2026-12-10T00:01:00+00:00",
+        devices=({
+            "ip": "192.168.8.1",
+            "hostname": None,
+            "mac": "aa:bb:cc:dd:ee:01",
+            "vendor": None,
+            "state": "up",
+        },),
+        warnings=(),
+    )
+
+
+def install_fake_executor(monkeypatch, window_module):
+    calls = []
+
+    def runner(argv, timeout):
+        args = tuple(argv)
+        calls.append(args)
+        if "-sn" in args:
+            return subprocess.CompletedProcess(args, 0, DISCOVERY_XML.decode(), "")
+        if "-sT" in args:
+            return subprocess.CompletedProcess(args, 0, SERVICE_XML.decode(), "")
+        if args and str(args[0]).endswith("curl"):
+            return subprocess.CompletedProcess(
+                args,
+                0,
+                "HTTP/1.1 200 OK\\r\\nServer: example-http\\r\\n"
+                "X-Content-Type-Options: nosniff\\r\\n\\n"
+                "SF_HTTP_STATUS:200\\nSF_REMOTE_IP:192.168.8.10\\n",
+                "",
+            )
+        raise AssertionError(f"Unexpected command: {args}")
+
+    monkeypatch.setattr(
+        "sf_desktop.execution.shutil.which",
+        lambda program: f"/usr/bin/{program}",
+    )
+
+    class FakeExecutor(RealCommandExecutor):
+        def __init__(self, store, session_id, **kwargs):
+            super().__init__(
+                store, session_id, process_runner=runner, **kwargs
+            )
+
+    monkeypatch.setattr(window_module, "CommandExecutor", FakeExecutor)
+    return calls
+
+
+def test_window_has_correct_scope_first_eight_stages(qapp, tmp_path, monkeypatch):
     monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "xdg"))
     window = MainWindow()
     try:
         assert window.stack.count() == 8
         assert len(window.nav_buttons) == 8
         assert [button.text().split("  ", 1)[-1] for button in window.nav_buttons] == [
-            "بيئة الشبكة", "الأجهزة", "النطاق", "الخدمات",
-            "تقييم المخاطر", "المعالجة", "التقرير", "ضمان الجودة",
+            "تحليل بيئة الشبكة",
+            "النطاق وسياسة التقييم",
+            "اكتشاف الأصول",
+            "اختيار الأهداف",
+            "المنافذ والخدمات",
+            "التحقق من الخدمات",
+            "المخاطر والمعالجة",
+            "التقرير وضمان الجودة",
         ]
         assert window.current_step == 0
-        assert not hasattr(window, "commands_table")
-        assert not hasattr(window, "diagnostics_table")
         assert window.store is not None
+        assert window.discovery_button.isEnabled()
+        assert window.authorization_checkbox.isChecked() is False
     finally:
         window.close()
 
 
-def test_full_eight_step_workflow_produces_evidence_plan_and_report(
+def test_complete_scope_first_workflow_records_outputs_and_resumes(
     qapp, tmp_path, monkeypatch
 ):
     from sf_desktop import environment, reporting, window as window_module
 
     monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "xdg-flow"))
     monkeypatch.setattr(window_module, "collect_local_snapshot", local_snapshot)
-    monkeypatch.setattr(
-        window_module,
-        "collect_neighbor_snapshot",
-        lambda command_runner=None: NeighborSnapshot(
-            collected_at="2026-12-10T00:01:00+00:00",
-            devices=({
-                "ip": "192.168.8.1",
-                "hostname": None,
-                "mac": "aa:bb:cc:dd:ee:01",
-                "vendor": None,
-                "state": "up",
-            },),
-            warnings=(),
-        ),
-    )
+    monkeypatch.setattr(window_module, "collect_neighbor_snapshot", neighbor_snapshot)
     monkeypatch.setattr(reporting, "PROJECT_ROOT", tmp_path)
     monkeypatch.setattr(environment, "PROJECT_ROOT", tmp_path)
+    calls = install_fake_executor(monkeypatch, window_module)
 
     window = MainWindow()
     try:
+        # Stage 1: session and observed local environment.
         window.network_profile.setCurrentText("شبكة منزلية")
         window._start_or_refresh_assessment()
         assert window.session_id
         assert "kali-test" in window.environment_summary.text()
 
-        window.neighbor_authorization.setChecked(True)
-        window._read_neighbor_cache()
-        assert window.neighbor_table.rowCount() == 1
-        assert window.neighbor_table.item(0, 0).text() == "192.168.8.1"
-
-        window.neighbor_authorization.setChecked(True)
+        # Stage 2: scope and explicit authorisation before discovery.
+        window.authorization_checkbox.setChecked(True)
         window.scope_input.setText("192.168.8.0/24")
         window._add_scope_entry()
         assert window.scope_values == ["192.168.8.0/24"]
+        assert window.discovery_network_combo.currentData() == "192.168.8.0/24"
 
-        window._refresh_services_view()
-        assert window.assets_table.rowCount() == 2
-        assert window.services_table.rowCount() == 1
+        # Stage 3: passive cache plus active, bounded in-scope discovery.
+        window._read_neighbor_cache()
+        window._run_host_discovery()
+        assert window.discovery_table.rowCount() == 2
+        assert any("-sn" in call for call in calls)
 
-        window._run_risk_review()
-        assert window.risk_table.rowCount() == 1
-        assert "مراجعة إعداد" in window.risk_table.item(0, 1).text()
-        assert "0.0.0.0" in window.risk_table.item(0, 2).text()
+        # Stage 4: choose the device discovered by Nmap, not the local Kali host.
+        selected_row = None
+        for row in range(window.targets_table.rowCount()):
+            if window.targets_table.item(row, 1).text() == "192.168.8.10":
+                selected_row = row
+                break
+        assert selected_row is not None
+        window.targets_table.selectRow(selected_row)
+        window._save_selected_targets()
+        assert window.selected_targets == ["192.168.8.10"]
+        assert window.scan_target_combo.currentData() == "192.168.8.10"
 
-        window._save_remediation_plan()
+        # Stage 5: scan only the selected target with a bounded TCP profile.
+        window._run_service_scan()
+        assert window.scan_services_table.rowCount() == 1
+        assert window.scan_services_table.item(0, 2).text() == "8080"
+        assert any("-sT" in call for call in calls)
+
+        # Stage 6: HTTP HEAD is available only for the open service just observed.
+        assert window.verify_service_combo.count() == 1
+        window._run_http_verification()
+        assert any(call and str(call[0]).endswith("curl") for call in calls)
+        assert window.verification_table.rowCount() == 1
+        assert "رمز HTTP: 200" in window.verification_table.item(0, 3).text()
+
+        # Stage 7: create evidence-linked remediation notes, not automatic CVEs.
+        window._analyze_session_evidence()
         assert window.remediation_table.rowCount() == 1
+        assert "لم تُنشأ CVE" in window.remediation_status.text()
 
+        # Stage 8: report and QA.
         window._generate_report()
         report_path = tmp_path / "reports" / "output" / f"SF-{window.session_id}.html"
         assert report_path.is_file()
         report_text = report_path.read_text(encoding="utf-8")
-        assert "192.168.8.1" in report_text
-        assert "عناوين الربط المحلية" in report_text
-
+        assert "سجل تنفيذ الفحوص والأوامر" in report_text
+        assert "Nmap host discovery" in report_text
+        assert "Nmap TCP services" in report_text
+        assert "curl" in report_text
+        assert "SF_HTTP_STATUS:200" in report_text
+        assert "الخطوة التالية" in report_text
         window._run_quality_review()
-        assert window.quality_table.rowCount() == 7
-        assert "اكتملت 7 من 7" in window.quality_summary.text()
+        assert window.quality_table.rowCount() == 9
+        assert "اجتاز التقييم" in window.quality_summary.text()
     finally:
         window.close()
 
     resumed = MainWindow()
     try:
         assert resumed.session_id is not None
-        assert resumed.neighbor_table.rowCount() == 1
-        assert resumed.neighbor_table.item(0, 0).text() == "192.168.8.1"
+        assert resumed.authorization_checkbox.isChecked()
         assert resumed.scope_values == ["192.168.8.0/24"]
-        assert resumed.risk_table.rowCount() == 1
-        assert resumed.remediation_table.rowCount() == 1
+        assert resumed.selected_targets == ["192.168.8.10"]
+        assert resumed.scan_services_table.rowCount() == 1
+        assert resumed.verification_table.rowCount() == 1
         assert "يوجد تقرير محفوظ" in resumed.report_status.text()
     finally:
         resumed.close()
 
 
-def test_scope_step_rejects_unconfirmed_and_public_targets(qapp, tmp_path, monkeypatch):
-    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "xdg-scope"))
-    monkeypatch.setattr(window_module := __import__(
-        "sf_desktop.window", fromlist=["collect_local_snapshot"]
-    ), "collect_local_snapshot", local_snapshot)
-    monkeypatch.setattr(
-        window_module.QMessageBox,
-        "warning",
-        lambda *args, **kwargs: window_module.QMessageBox.StandardButton.Ok,
-    )
+def test_discovery_cannot_start_without_scope_and_authorisation(
+    qapp, tmp_path, monkeypatch
+):
+    from sf_desktop import window as window_module
+
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "xdg-guard"))
+    monkeypatch.setattr(window_module, "collect_local_snapshot", local_snapshot)
+    monkeypatch.setattr(window_module.QMessageBox, "warning", lambda *a, **k: None)
+    calls = install_fake_executor(monkeypatch, window_module)
+
     window = MainWindow()
     try:
         window._start_or_refresh_assessment()
-        window.scope_input.setText("192.168.1.0/24")
-        window._add_scope_entry()
-        assert not window.scope_values
+        # No consent and no scope: discovery is blocked before any Nmap call.
+        window._run_host_discovery()
+        assert not any("-sn" in call for call in calls)
 
-        window.neighbor_authorization.setChecked(True)
+        window.authorization_checkbox.setChecked(True)
         window.scope_input.setText("8.8.8.8")
         window._add_scope_entry()
         assert not window.scope_values
+        window._run_host_discovery()
+        assert not any("-sn" in call for call in calls)
+    finally:
+        window.close()
 
-        window.scope_input.setText("192.168.1.0/24")
+
+def test_service_scan_and_verification_require_selected_observed_targets(
+    qapp, tmp_path, monkeypatch
+):
+    from sf_desktop import window as window_module
+
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "xdg-stage-gates"))
+    monkeypatch.setattr(window_module, "collect_local_snapshot", local_snapshot)
+    monkeypatch.setattr(window_module.QMessageBox, "warning", lambda *a, **k: None)
+    calls = install_fake_executor(monkeypatch, window_module)
+
+    window = MainWindow()
+    try:
+        window._start_or_refresh_assessment()
+        window.authorization_checkbox.setChecked(True)
+        window.scope_input.setText("192.168.8.0/24")
         window._add_scope_entry()
-        assert window.scope_values == ["192.168.1.0/24"]
+        # No target selected yet: service scan does not run.
+        window._run_service_scan()
+        assert not any("-sT" in call for call in calls)
+        # No observed open service yet: HTTP verification control remains empty.
+        assert window.verify_service_combo.count() == 0
+        window._run_http_verification()
+        assert not any(call and str(call[0]).endswith("curl") for call in calls)
     finally:
         window.close()
