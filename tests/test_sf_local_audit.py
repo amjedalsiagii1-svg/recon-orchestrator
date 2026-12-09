@@ -95,7 +95,7 @@ def test_collector_uses_only_fixed_local_commands_and_reads_dns(tmp_path):
     assert snapshot.dns_servers == ("192.168.8.1",)
     assert called == [
         ("ip", ("-j", "address", "show")),
-        ("ip", ("-j", "route", "show", "default")),
+        ("ip", ("-j", "route", "show", "table", "main")),
         ("ss", ("-H", "-lntu")),
     ]
 
