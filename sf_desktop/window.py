@@ -31,6 +31,7 @@ from PySide6.QtWidgets import (
 )
 
 from sf_desktop.advisor import review_local_services
+from sf_desktop.execution import CommandExecutor
 from sf_desktop.local_audit import collect_local_snapshot, collect_neighbor_snapshot
 from sf_desktop.reporting import ReportError, generate_session_report
 from sf_desktop.scope_guard import MAX_SCOPE_ADDRESSES, validate_scope_entry
@@ -445,6 +446,26 @@ class MainWindow(QMainWindow):
         layout.addWidget(self.quality_summary)
         return page
 
+    def _recorded_local_command(self, program: str, arguments) -> str:
+        if not self.store or not self.session_id:
+            raise StoreError("لا توجد جلسة مفتوحة لتسجيل تنفيذ الأمر")
+        check_ids = {
+            ("ip", ("-j", "address", "show")): "network.interfaces",
+            ("ip", ("-j", "route", "show", "table", "main")): "network.routes",
+            ("ip", ("-j", "neigh", "show")): "network.neighbors",
+            ("ss", ("-H", "-lntu")): "network.listeners",
+        }
+        key = (program, tuple(arguments))
+        check_id = check_ids.get(key)
+        if check_id is None:
+            raise ValueError("الأمر غير موجود في قائمة SF المحلية المسموحة")
+        result = CommandExecutor(self.store, self.session_id).run_local(check_id)
+        if result.status != "success":
+            raise RuntimeError(
+                f"{result.interpretation}\n{result.stderr}".strip()
+            )
+        return result.stdout
+
     def _active_session(self) -> dict | None:
         if not self.store or not self.session_id:
             return None
@@ -488,7 +509,7 @@ class MainWindow(QMainWindow):
                 session = self.store.create_session(f"تقييم SF {stamp}")
                 self.session_id = session["id"]
 
-            snapshot = collect_local_snapshot()
+            snapshot = collect_local_snapshot(self._recorded_local_command)
             digest = hashlib.sha256(
                 snapshot.fingerprint_json().encode("utf-8")
             ).hexdigest()
@@ -565,7 +586,7 @@ class MainWindow(QMainWindow):
             )
             return
         try:
-            snapshot = collect_neighbor_snapshot()
+            snapshot = collect_neighbor_snapshot(self._recorded_local_command)
             devices = [dict(item) for item in snapshot.devices]
             self.neighbor_table.setRowCount(0)
             if not devices:
