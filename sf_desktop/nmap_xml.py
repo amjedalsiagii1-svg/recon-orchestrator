@@ -80,8 +80,14 @@ def parse_nmap_xml(
     *,
     source_name: str,
     scope: ScopePolicy,
+    allow_empty_assets: bool = False,
 ) -> ParsedNmapImport:
-    """Parse a bounded Nmap XML export and keep only in-scope local IP data."""
+    """Parse a bounded Nmap XML export and keep only in-scope local IP data.
+
+    Empty host sets are accepted only for live discovery callers that need to
+    report an inconclusive zero-response result; offline inventory import keeps
+    the stricter default and still requires at least one authorized asset.
+    """
     if not isinstance(raw, bytes):
         raise NmapImportError("يجب قراءة الملف على هيئة bytes")
     if not raw:
@@ -195,12 +201,12 @@ def parse_nmap_xml(
                 if len(services) > MAX_SERVICES:
                     raise NmapImportError(f"عدد الخدمات يتجاوز الحد ({MAX_SERVICES})")
 
-    if not assets:
+    if not assets and not allow_empty_assets:
         raise NmapImportError(
-            "لم يتم العثور على أجهزة ضمن النطاق الحالي. راجع ملف config/scope.txt وتأكد من صلاحية الملف."
+            "لم يتم العثور على أجهزة ضمن النطاق الحالي. راجع النطاق وتأكد من صلاحية الملف."
         )
 
-    safe_name = Path(source_name).name[:200] or "nmap-import.xml"
+    safe_name = _safe_attr(source_name, 200) or "nmap-import.xml"
     return ParsedNmapImport(
         source_name=safe_name,
         sha256=hashlib.sha256(raw).hexdigest(),
