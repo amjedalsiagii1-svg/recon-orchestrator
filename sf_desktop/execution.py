@@ -180,6 +180,21 @@ def _interpret_success(check_id: str, output: str) -> str:
                 f"العناوين التي أعادها النظام: {'، '.join(addresses) or 'لم تُعد عناوين'}. "
                 "حالة الواجهة وحدها لا تثبت أن المضيف قابل للوصول."
             )
+        if check_id == "network.route-target":
+            match = re.search(r"\\bdev\\s+([A-Za-z0-9_.:-]{1,32})", output)
+            source = re.search(r"\\bsrc\\s+([^\\s]+)", output)
+            via = re.search(r"\\bvia\\s+([^\\s]+)", output)
+            if not match:
+                return (
+                    "ip route get لم يُعد واجهة خروج واضحة. أوقف SF الفحص الشبكي؛ "
+                    "راجع جدول التوجيه والسياسات المحلية يدوياً."
+                )
+            return (
+                f"المسار المحلي للهدف اختار الواجهة {match.group(1)}، "
+                f"وعنوان المصدر {source.group(1) if source else 'غير محدد'}، "
+                f"والقفزة التالية {via.group(1) if via else 'اتصال مباشر/غير محددة'}. "
+                "هذا استعلام محلي لجدول التوجيه ولا يرسل حزم اختبار إلى الهدف."
+            )
         if check_id == "network.routes":
             rows = json.loads(output)
             if not isinstance(rows, list):
@@ -348,11 +363,61 @@ class CommandExecutor:
             metadata={"execution_class": "local-read-only"},
         )
 
+    def run_route_lookup(self, target: str) -> ExecutionResult:
+        """Resolve the kernel-selected egress interface for one authorised IP."""
+        self._require_authorized_target(target)
+        executable = shutil.which("ip")
+        argv = (executable or "ip", "route", "get", target)
+        return self._execute(
+            check_id="network.route-target",
+            phase_id="p2",
+            title=f"تحديد المسار المحلي إلى {target}",
+            argv=argv,
+            target=target,
+            timeout=DEFAULT_LOCAL_TIMEOUT,
+            purpose=(
+                "استعلام محلي لجدول التوجيه لتحديد واجهة الخروج وعنوان المصدر نحو الهدف. "
+                "الأمر لا يرسل حزم اكتشاف أو اتصال إلى الهدف."
+            ),
+            expected=(
+                "A route record containing the selected egress device and usually a source IP.",
+                "No selected device means the network check must stop before packet transmission.",
+            ),
+            success_next="استخدم الواجهة التي اختارها kernel في الفحص المحدود، وسجّلها ضمن مصدر النتيجة.",
+            failure_next="راجع جدول التوجيه والواجهات وقواعد VPN/policy routing؛ لا تخمّن واجهة ولا تتابع الفحص.",
+            metadata={"execution_class": "local-route-resolution"},
+        )
+
+    def _resolve_egress_interface(self, target: str) -> tuple[str, str | None, int]:
+        route = self.run_route_lookup(target)
+        if route.status != "success":
+            raise RuntimeError(
+                f"تعذر تحديد واجهة الخروج للهدف {target}: {route.interpretation} {route.stderr}".strip()
+            )
+        device = re.search(r"\\bdev\\s+([A-Za-z0-9_.:-]{1,32})", route.stdout)
+        source = re.search(r"\\bsrc\\s+([^\\s]+)", route.stdout)
+        if not device:
+            raise RuntimeError(
+                f"لم يُعد جدول التوجيه واجهة خروج واضحة للهدف {target}؛ أُوقف الفحص قبل الإرسال."
+            )
+        if source:
+            try:
+                ipaddress.ip_address(source.group(1))
+            except ValueError:
+                source = None
+        return device.group(1), source.group(1) if source else None, route.run_id
+
     def run_host_discovery(self, network: str) -> ExecutionResult:
         self._require_authorized_network(network)
+        requested = ipaddress.ip_network(network, strict=True)
+        first_host = next(requested.hosts(), None)
+        if first_host is None:
+            raise ValueError("لا يحتوي نطاق الاكتشاف على عنوان مضيف قابل للاستخدام")
+        interface, source_ip, route_run_id = self._resolve_egress_interface(str(first_host))
         executable = shutil.which("nmap")
         argv = (
             executable or "nmap",
+            "-e", interface,
             "-sn",
             "-T2",
             "--max-retries", "1",
@@ -388,6 +453,9 @@ class CommandExecutor:
                 "execution_class": "authorized-bounded-discovery",
                 "profile": "host-discovery",
                 "max_hosts": 256,
+                "egress_interface": interface,
+                "source_ip": source_ip,
+                "route_lookup_run_id": route_run_id,
             },
         )
 
@@ -402,9 +470,11 @@ class CommandExecutor:
         if selected is None:
             raise ValueError("ملف الفحص غير معروف؛ الخيارات المتاحة quick أو standard")
         self._require_authorized_target(target)
+        interface, source_ip, route_run_id = self._resolve_egress_interface(target)
         executable = shutil.which("nmap")
         argv = (
             executable or "nmap",
+            "-e", interface,
             "-sT",
             "-sV",
             "--version-light",
@@ -442,6 +512,9 @@ class CommandExecutor:
                 "execution_class": "authorized-bounded-service-identification",
                 "profile": profile,
                 "top_ports": selected["ports"],
+                "egress_interface": interface,
+                "source_ip": source_ip,
+                "route_lookup_run_id": route_run_id,
             },
         )
 
