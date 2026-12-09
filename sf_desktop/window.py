@@ -1024,7 +1024,8 @@ class MainWindow(QMainWindow):
             self.report_status.setText("لم يبدأ تقييم بعد.")
             self.report_path_label.clear()
             return
-        report = PROJECT_ROOT / "reports" / "output" / f"SF-{self.session_id}.html"
+        from sf_desktop import environment
+        report = environment.PROJECT_ROOT / "reports" / "output" / f"SF-{self.session_id}.html"
         if report.is_file() and not report.is_symlink():
             self.report_path = str(report)
             self.report_status.setText("يوجد تقرير محفوظ لهذه الجلسة؛ سيُحدّث في المكان نفسه.")
