@@ -345,6 +345,8 @@ class MainWindow(QMainWindow):
         self.neighbor_button.setObjectName("ActionButton")
         self.neighbor_button.clicked.connect(self._read_neighbor_cache)
         layout.addWidget(self.neighbor_button)
+        self.neighbor_status = _label("لم تتم قراءة ذاكرة الجوار بعد.", "Muted")
+        layout.addWidget(self.neighbor_status)
 
         row = QHBoxLayout()
         row.addWidget(_label("شبكة داخل النطاق", "SectionTitle"))
@@ -851,8 +853,7 @@ class MainWindow(QMainWindow):
             result = self._executor().run_host_discovery(str(network))
             if result.status != "success":
                 self.discovery_status.setText(
-                    f"{result.interpretation}
-{result.stderr}".strip()
+                    f"{result.interpretation}\\n{result.stderr}".strip()
                 )
                 self._refresh_execution_dependent_views()
                 return
@@ -1051,8 +1052,7 @@ class MainWindow(QMainWindow):
             )
             if result.status != "success":
                 self.scan_services_status.setText(
-                    f"{result.interpretation}
-{result.stderr}".strip()
+                    f"{result.interpretation}\\n{result.stderr}".strip()
                 )
                 self._refresh_execution_dependent_views()
                 return
