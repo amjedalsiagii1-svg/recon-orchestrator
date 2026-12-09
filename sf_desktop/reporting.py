@@ -78,7 +78,7 @@ def _render(
         f"<td>{_e(item.get('ip'))}</td><td>{_e(item.get('hostname'))}</td>"
         f"<td>{_e(item.get('mac'))}</td><td>{_e(item.get('vendor'))}</td>"
         f"<td>{_e(item.get('state'))}</td><td>{_e(item.get('service_count'))}</td>"
-        f"<td>{_e({'local-readonly': 'تحليل محلي للجهاز', 'neighbor-readonly': 'اكتشاف سلبي من الذاكرة المحلية'}.get(item.get('source_type'), item.get('source_name')))}</td></tr>"
+        f"<td>{_e({'local-readonly': 'تحليل محلي للجهاز', 'neighbor-readonly': 'اكتشاف سلبي من الذاكرة المحلية', 'authorized-scan': 'فحص شبكي مصرح'}.get(item.get('source_type'), item.get('source_name')))}</td></tr>"
         for item in assets
     ) or "<tr><td colspan='7' class='empty'>لا توجد أصول مستوردة في هذه الجلسة.</td></tr>"
 
@@ -88,14 +88,14 @@ def _render(
         f"<td>{_e(item.get('port'))}</td><td>{_e(item.get('state'))}</td>"
         f"<td>{_e(item.get('name'))}</td><td>{_e(item.get('product'))}</td>"
         f"<td>{_e(item.get('version'))}</td><td>{_e(item.get('extra_info'))}</td>"
-        f"<td>{_e({'local-readonly': 'تحليل محلي للجهاز', 'neighbor-readonly': 'اكتشاف سلبي من الذاكرة المحلية'}.get(item.get('source_type'), item.get('source_name')))}</td></tr>"
+        f"<td>{_e({'local-readonly': 'تحليل محلي للجهاز', 'neighbor-readonly': 'اكتشاف سلبي من الذاكرة المحلية', 'authorized-scan': 'فحص شبكي مصرح'}.get(item.get('source_type'), item.get('source_name')))}</td></tr>"
         for item in services
     ) or "<tr><td colspan='9' class='empty'>لا توجد خدمات مستوردة في هذه الجلسة.</td></tr>"
 
     import_rows = "".join(
         "<tr>"
         f"<td>{_e(item.get('source_name'))}</td><td>{_e(item.get('imported_at'))}</td>"
-        f"<td>{ {'local-readonly': 'تحليل محلي', 'neighbor-readonly': 'اكتشاف سلبي مصرح', 'file': 'ملف نتائج'}.get(item.get('source_type'), 'مصدر غير معروف') }</td>"
+        f"<td>{ {'local-readonly': 'تحليل محلي', 'neighbor-readonly': 'اكتشاف سلبي مصرح', 'authorized-scan': 'فحص شبكي مصرح', 'file': 'ملف نتائج'}.get(item.get('source_type'), 'مصدر غير معروف') }</td>"
         f"<td>{_e(item.get('asset_count'))}</td><td>{_e(item.get('service_count'))}</td>"
         f"<td>{_e(item.get('skipped_host_count'))}</td>"
         f"<td>{'لا ينطبق؛ جهازك المحلي' if item.get('source_type') == 'local-readonly' else ('مؤكد' if item.get('authorization_confirmed') else 'غير مؤكد')}</td>"
