@@ -423,7 +423,10 @@ class SFStore:
         import re
 
         clean_id = self._clean_text(session_id, "معرّف الجلسة", 32)
-        clean_source = self._clean_text(Path(source_name).name, "اسم المصدر", 200)
+        # Only real file imports are path-normalised. Collector labels such as
+        # "Nmap host discovery 192.168.8.0/24" are provenance strings, not paths.
+        source_label = Path(source_name).name if source_type == "file" else source_name
+        clean_source = self._clean_text(source_label, "اسم المصدر", 200)
         digest = (sha256 or "").strip().lower()
         if not re.fullmatch(r"[a-f0-9]{64}", digest):
             raise ValueError("بصمة SHA-256 غير صالحة")
