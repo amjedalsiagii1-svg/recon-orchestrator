@@ -117,7 +117,8 @@ def test_full_eight_step_workflow_produces_evidence_plan_and_report(
 
         window._run_risk_review()
         assert window.risk_table.rowCount() == 1
-        assert "جميع الواجهات" in window.risk_table.item(0, 1).text()
+        assert "مراجعة إعداد" in window.risk_table.item(0, 1).text()
+        assert "0.0.0.0" in window.risk_table.item(0, 2).text()
 
         window._save_remediation_plan()
         assert window.remediation_table.rowCount() == 1
