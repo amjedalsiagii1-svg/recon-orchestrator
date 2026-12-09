@@ -76,7 +76,7 @@ def _render(
         f"<td>{_e(item.get('ip'))}</td><td>{_e(item.get('hostname'))}</td>"
         f"<td>{_e(item.get('mac'))}</td><td>{_e(item.get('vendor'))}</td>"
         f"<td>{_e(item.get('state'))}</td><td>{_e(item.get('service_count'))}</td>"
-        f"<td>{_e(item.get('source_name'))}</td></tr>"
+        f"<td>{_e({'local-readonly': 'تحليل محلي للجهاز', 'neighbor-readonly': 'اكتشاف سلبي من الذاكرة المحلية'}.get(item.get('source_type'), item.get('source_name')))}</td></tr>"
         for item in assets
     ) or "<tr><td colspan='7' class='empty'>لا توجد أصول مستوردة في هذه الجلسة.</td></tr>"
 
@@ -86,14 +86,14 @@ def _render(
         f"<td>{_e(item.get('port'))}</td><td>{_e(item.get('state'))}</td>"
         f"<td>{_e(item.get('name'))}</td><td>{_e(item.get('product'))}</td>"
         f"<td>{_e(item.get('version'))}</td><td>{_e(item.get('extra_info'))}</td>"
-        f"<td>{_e(item.get('source_name'))}</td></tr>"
+        f"<td>{_e({'local-readonly': 'تحليل محلي للجهاز', 'neighbor-readonly': 'اكتشاف سلبي من الذاكرة المحلية'}.get(item.get('source_type'), item.get('source_name')))}</td></tr>"
         for item in services
     ) or "<tr><td colspan='9' class='empty'>لا توجد خدمات مستوردة في هذه الجلسة.</td></tr>"
 
     import_rows = "".join(
         "<tr>"
         f"<td>{_e(item.get('source_name'))}</td><td>{_e(item.get('imported_at'))}</td>"
-        f"<td>{'تحليل محلي' if item.get('source_type') == 'local-readonly' else 'ملف نتائج'}</td>"
+        f"<td>{ {'local-readonly': 'تحليل محلي', 'neighbor-readonly': 'اكتشاف سلبي مصرح', 'file': 'ملف نتائج'}.get(item.get('source_type'), 'مصدر غير معروف') }</td>"
         f"<td>{_e(item.get('asset_count'))}</td><td>{_e(item.get('service_count'))}</td>"
         f"<td>{_e(item.get('skipped_host_count'))}</td>"
         f"<td>{'لا ينطبق؛ جهازك المحلي' if item.get('source_type') == 'local-readonly' else ('مؤكد' if item.get('authorization_confirmed') else 'غير مؤكد')}</td>"
@@ -206,7 +206,7 @@ footer {{ color:var(--muted); text-align:center; font-size:12px; padding:18px; }
 </section>
 <section class="panel">
   <h2>الأصول والأجهزة</h2>
-  <p class="muted">بيانات مستوردة من ملفات محلية محفوظة، بعد قبول العناوين الواقعة داخل النطاق الحالي فقط.</p>
+  <p class="muted">يعرض هذا القسم الأجهزة التي رصدها النظام محلياً أو أُدخلت من مصدر محفوظ. الاكتشاف السلبي يقرأ جدول الجوار الموجود مسبقاً ولا يضمن ظهور كل أجهزة الشبكة.</p>
   <table>
     <thead><tr><th>IP</th><th>اسم المضيف</th><th>MAC</th><th>الشركة</th><th>الحالة</th><th>الخدمات</th><th>المصدر</th></tr></thead>
     <tbody>{asset_rows}</tbody>
