@@ -155,21 +155,23 @@ Do not collapse these layers into one green/red result.
 
 ## Implementation status in this branch
 
-Implemented in the current branch:
+Implemented and covered by the current workflow/tests:
 
+- Scope-first eight-stage desktop UI with explicit target selection.
 - SQLite command-run ledger with pre-execution and finalisation records.
-- A fixed allowlist for local interface, route, neighbor and listener reads.
-- Bounded Nmap host-discovery and TCP connect/service-identification profiles that require an explicit authorization assertion and a target inside the accepted private/local scope.
-- Output redaction, output size limits, timeouts, status classification and next-step metadata.
-- HTML rendering of the actual command, expected output, observed stdout/stderr, exit code, interpretation and next step.
+- Fixed allowlist for local interface, route, neighbor and listener reads.
+- Bounded Nmap host discovery and TCP connect/service-identification profiles gated by authorization and private/local scope.
+- Kernel route resolution before active scans; Nmap is bound to the selected egress interface and curl to the chosen local source address.
+- Output redaction, output size limits, timeouts, status classification, structured output interpretation and next-step guidance.
+- HTTP/HTTPS HEAD verification limited to services previously observed open in the same session.
+- HTML rendering of the actual command, expected output, stdout/stderr, exit code, interpretation, remediation notes and next step.
 
 Not yet complete:
 
-- The full V2 eight-stage UI and stage gates.
-- Interface-aware multi-method discovery with transmission-time scope enforcement for multicast.
-- Dedicated per-protocol service verification modules.
-- Reliable CPE/version-range vulnerability matching and current advisory-data synchronization.
-- Per-finding validation and post-remediation verification workflows.
-- Automated QA coverage and report completeness scoring across all stages.
+- Broad interface-aware multi-method discovery (mDNS/SSDP/NetBIOS) with strict packet-transmission-time interface/scope enforcement.
+- Dedicated service verification modules beyond HTTP/HTTPS HEAD.
+- Reliable CPE/version-range vulnerability matching and advisory-data synchronization.
+- Per-finding post-remediation checks that execute and record a fresh verification.
+- Full report coverage scoring for all service and advisory sources.
 
 This status is deliberate: a documented but unimplemented capability must never appear as a completed feature.
