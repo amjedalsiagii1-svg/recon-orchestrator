@@ -200,7 +200,14 @@ def review_local_services(services: list[dict[str, Any]]) -> list[dict[str, str]
 
         normalized: list[str] = []
         for value in addresses:
-            candidate = value.split("%", 1)[0]
+            candidate = value.strip()
+            # ss may render scoped IPv6 sockets as [fe80::1]%eth0:port.
+            # Remove the scope suffix and IPv6 brackets without losing the
+            # literal address; the interface remains in the raw evidence.
+            if candidate.startswith("[") and "]" in candidate:
+                candidate = candidate[1:candidate.index("]")]
+            else:
+                candidate = candidate.split("%", 1)[0].strip("[]")
             try:
                 normalized.append(str(ipaddress.ip_address(candidate)))
             except ValueError:
