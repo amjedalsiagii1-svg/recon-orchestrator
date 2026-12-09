@@ -93,7 +93,10 @@ def _base_plan(
         "command_argv": list(command_argv) if command_argv else [],
         "command": command,
         "executed": False,
-        "status": "recommended" if command else "blocked-context",
+        "status": (
+            "recommended" if command
+            else ("unsupported" if route else "blocked-context")
+        ),
         "purpose": purpose,
         "prerequisites": prerequisites,
         "expected_success": expected_success,
