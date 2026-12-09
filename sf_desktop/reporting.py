@@ -125,6 +125,16 @@ def _render(
         and (item.get("payload") or {}).get("status") == "planned"
     ) or "<tr><td colspan='3' class='empty'>لم تُحفظ بنود معالجة لهذه الجلسة بعد.</td></tr>"
 
+    phase_labels = {
+        "p1": "تحليل بيئة الشبكة",
+        "p2": "النطاق والمسار",
+        "p3": "اكتشاف الأصول",
+        "p4": "اختيار الأهداف",
+        "p5": "المنافذ والخدمات",
+        "p6": "التحقق من الخدمات",
+        "p7": "المخاطر والمعالجة",
+        "p8": "التقرير وضمان الجودة",
+    }
     status_labels = {
         "running": "جارٍ التنفيذ / لم يُحسم",
         "success": "اكتمل الأمر",
@@ -155,12 +165,14 @@ def _render(
             f"<span class='execution-status status-{_e(run_status)}'>{_e(status_label)}</span>"
             "</div>"
             "<div class='execution-meta'>"
-            f"<span>المرحلة: {_e(run.get('phase_id'))}</span>"
+            f"<span>المرحلة: {_e(phase_labels.get(str(run.get('phase_id')), run.get('phase_id')))}</span>"
             f"<span>المعرّف: {_e(run.get('check_id'))}</span>"
             f"<span>الهدف: {_e(run.get('target'))}</span>"
             f"<span>رمز الخروج: {_e(run.get('return_code'))}</span>"
-            f"<span>المدة: {_e(run.get('duration_ms'))} ms</span>"
+            f"<span>المهلة: {_e(run.get('timeout_seconds'))} s</span>"
+            f"<span>المدة الفعلية: {_e(run.get('duration_ms'))} ms</span>"
             f"<span>وقت البدء: {_e(run.get('started_at'))}</span>"
+            f"<span>وقت الانتهاء: {_e(run.get('finished_at'))}</span>"
             "</div>"
             "<h3>الأمر الفعلي</h3>"
             f"<pre class='command'>{_e(command_text)}</pre>"
