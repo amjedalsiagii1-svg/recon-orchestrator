@@ -88,3 +88,50 @@ def test_collector_uses_only_fixed_local_commands_and_reads_dns(tmp_path):
 def test_command_runner_rejects_any_unlisted_command():
     with pytest.raises(ValueError):
         run_readonly_command("bash", ("-c", "echo unsafe"))
+
+
+def test_snapshot_fingerprint_ignores_time_and_collection_order():
+    first = LocalAuditSnapshot(
+        collected_at="2026-12-09T10:00:00+00:00",
+        hostname="kali",
+        interfaces=(
+            {"name": "wlan0", "state": "UP", "mac": None,
+             "addresses": ["192.168.8.20", "fe80::20"]},
+            {"name": "eth0", "state": "DOWN", "mac": None,
+             "addresses": ["192.168.9.20"]},
+        ),
+        assets=(
+            {"ip": "192.168.8.20", "hostname": "kali", "mac": None,
+             "vendor": None, "state": "up"},
+            {"ip": "192.168.9.20", "hostname": "kali", "mac": None,
+             "vendor": None, "state": "unknown"},
+        ),
+        services=(
+            {"ip": "192.168.8.20", "protocol": "tcp", "port": 8080,
+             "state": "listening", "name": "مستمع TCP محلي",
+             "product": None, "version": None, "extra_info": "0.0.0.0"},
+        ),
+        default_gateway="192.168.8.1",
+        default_interface="wlan0",
+        dns_servers=("192.168.8.1", "1.1.1.1"),
+        warnings=(),
+    )
+    second = LocalAuditSnapshot(
+        collected_at="2026-12-09T10:05:00+00:00",
+        hostname="kali",
+        interfaces=tuple(reversed(first.interfaces)),
+        assets=tuple(reversed(first.assets)),
+        services=tuple(reversed(first.services)),
+        default_gateway=first.default_gateway,
+        default_interface=first.default_interface,
+        dns_servers=first.dns_servers,
+        warnings=first.warnings,
+    )
+
+    assert first.canonical_json() != second.canonical_json()
+    assert first.fingerprint_json() == second.fingerprint_json()
+
+    changed = LocalAuditSnapshot(
+        **{**first.__dict__, "default_gateway": "192.168.8.254"}
+    )
+    assert first.fingerprint_json() != changed.fingerprint_json()
