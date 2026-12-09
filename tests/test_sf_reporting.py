@@ -3,6 +3,7 @@ from pathlib import Path
 
 import pytest
 
+from sf_desktop.execution import CommandExecutor
 from sf_desktop.reporting import ReportError, generate_session_report
 from sf_desktop.storage import SFStore
 
@@ -168,3 +169,57 @@ def test_report_marks_local_snapshot_as_local_not_file_import(tmp_path):
     content = report.read_text(encoding="utf-8")
     assert "تحليل محلي" in content
     assert "لا ينطبق؛ جهازك المحلي" in content
+
+
+
+def test_report_includes_actual_command_output_exit_state_and_next_step(
+    tmp_path, monkeypatch
+):
+    import subprocess
+
+    store = SFStore(tmp_path / "sf.sqlite3")
+    session = store.create_session("سجل أوامر الفحص")
+
+    monkeypatch.setattr(
+        "sf_desktop.execution.shutil.which",
+        lambda program: f"/usr/bin/{program}",
+    )
+
+    def successful_runner(argv, timeout):
+        return subprocess.CompletedProcess(
+            argv,
+            0,
+            stdout='[{"dst":"default","gateway":"192.168.8.1","dev":"eth0"}]',
+            stderr="",
+        )
+
+    executor = CommandExecutor(
+        store, session["id"], process_runner=successful_runner
+    )
+    executor.run_local("network.routes")
+
+    def failing_runner(argv, timeout):
+        return subprocess.CompletedProcess(
+            argv, 2, stdout="", stderr="permission denied"
+        )
+
+    failed_executor = CommandExecutor(
+        store, session["id"], process_runner=failing_runner
+    )
+    failed_executor.run_local("network.listeners")
+
+    report = generate_session_report(store, session["id"], tmp_path / "out")
+    content = report.read_text(encoding="utf-8")
+
+    assert "سجل تنفيذ الفحوص والأوامر" in content
+    assert "جدول المسارات" in content
+    assert "/usr/bin/ip" in content
+    assert "table main" in content
+    assert "192.168.8.1" in content
+    assert "المخرجات المتوقعة" in content
+    assert "الخطوة التالية" in content
+    assert "اكتمل الأمر" in content
+    assert "فشل التنفيذ" in content
+    assert "permission denied" in content
+    assert "رمز الخروج" in content
+    assert "SHA-256 للخرج" in content
