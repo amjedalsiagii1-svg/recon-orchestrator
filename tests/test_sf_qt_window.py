@@ -106,7 +106,7 @@ def test_full_eight_step_workflow_produces_evidence_plan_and_report(
         assert window.neighbor_table.rowCount() == 1
         assert window.neighbor_table.item(0, 0).text() == "192.168.8.1"
 
-        window.scope_authorization.setChecked(True)
+        window.neighbor_authorization.setChecked(True)
         window.scope_input.setText("192.168.8.0/24")
         window._add_scope_entry()
         assert window.scope_values == ["192.168.8.0/24"]
@@ -165,7 +165,7 @@ def test_scope_step_rejects_unconfirmed_and_public_targets(qapp, tmp_path, monke
         window._add_scope_entry()
         assert not window.scope_values
 
-        window.scope_authorization.setChecked(True)
+        window.neighbor_authorization.setChecked(True)
         window.scope_input.setText("8.8.8.8")
         window._add_scope_entry()
         assert not window.scope_values
