@@ -1,0 +1,182 @@
+"""Tests for SF's auditable command execution boundary."""
+from __future__ import annotations
+
+import hashlib
+import subprocess
+
+import pytest
+
+from sf_desktop.execution import CommandExecutor
+from sf_desktop.scope_guard import ScopePolicy
+from sf_desktop.storage import SFStore
+
+
+def _store(tmp_path):
+    store = SFStore(tmp_path / "sf.sqlite3")
+    session = store.create_session("جلسة سجل تنفيذ")
+    return store, session["id"]
+
+
+def test_local_command_is_allowlisted_recorded_and_redacted(tmp_path, monkeypatch):
+    store, session_id = _store(tmp_path)
+    observed = []
+
+    def fake_which(program):
+        return f"/usr/bin/{program}"
+
+    def fake_runner(argv, timeout):
+        observed.append((tuple(argv), timeout))
+        return subprocess.CompletedProcess(
+            argv,
+            0,
+            stdout='tcp LISTEN 127.0.0.1:631\nAuthorization: Bearer private-value\ntoken=private-token',
+            stderr="",
+        )
+
+    monkeypatch.setattr("sf_desktop.execution.shutil.which", fake_which)
+    executor = CommandExecutor(store, session_id, process_runner=fake_runner)
+    result = executor.run_local("network.listeners")
+
+    assert result.status == "success"
+    assert result.executed is True
+    assert result.return_code == 0
+    assert observed == [
+        (("/usr/bin/ss", "-H", "-lntu"), 8.0)
+    ]
+    assert "[REDACTED]" in result.stdout
+    assert "private-value" not in result.stdout
+    assert "private-token" not in result.stdout
+
+    records = store.list_command_runs(session_id)
+    assert len(records) == 1
+    record = records[0]
+    assert record["check_id"] == "network.listeners"
+    assert record["status"] == "success"
+    assert record["argv"] == ["/usr/bin/ss", "-H", "-lntu"]
+    assert record["expected"]
+    assert record["output_sha256"] == result.output_sha256
+
+
+def test_local_executor_rejects_unknown_check_ids(tmp_path):
+    store, session_id = _store(tmp_path)
+    executor = CommandExecutor(store, session_id)
+    with pytest.raises(ValueError, match="القائمة المسموحة"):
+        executor.run_local("network.anything-user-supplied")
+    assert store.list_command_runs(session_id) == []
+
+
+def test_nonzero_exit_is_saved_as_failure_with_next_step(tmp_path, monkeypatch):
+    store, session_id = _store(tmp_path)
+    monkeypatch.setattr("sf_desktop.execution.shutil.which", lambda program: f"/usr/bin/{program}")
+
+    def fake_runner(argv, timeout):
+        return subprocess.CompletedProcess(argv, 2, stdout="", stderr="permission denied")
+
+    result = CommandExecutor(
+        store, session_id, process_runner=fake_runner
+    ).run_local("network.routes")
+
+    assert result.status == "failed"
+    assert result.return_code == 2
+    assert "permission denied" in result.stderr
+    assert result.next_step
+    record = store.list_command_runs(session_id)[0]
+    assert record["status"] == "failed"
+    assert record["return_code"] == 2
+
+
+def test_timeout_is_recorded_as_incomplete_not_as_security_failure(tmp_path, monkeypatch):
+    store, session_id = _store(tmp_path)
+    monkeypatch.setattr("sf_desktop.execution.shutil.which", lambda program: f"/usr/bin/{program}")
+
+    def fake_runner(argv, timeout):
+        raise subprocess.TimeoutExpired(argv, timeout, output=b"partial", stderr=b"still working")
+
+    result = CommandExecutor(
+        store, session_id, process_runner=fake_runner
+    ).run_local("network.interfaces")
+
+    assert result.status == "timeout"
+    assert result.return_code is None
+    assert "partial" in result.stdout
+    assert "غير مكتملة" in result.interpretation
+    assert store.list_command_runs(session_id)[0]["status"] == "timeout"
+
+
+def test_network_scans_require_explicit_confirmation_and_scope(tmp_path, monkeypatch):
+    store, session_id = _store(tmp_path)
+    calls = []
+    monkeypatch.setattr("sf_desktop.execution.shutil.which", lambda program: "/usr/bin/nmap")
+
+    def fake_runner(argv, timeout):
+        calls.append(tuple(argv))
+        return subprocess.CompletedProcess(argv, 0, stdout="<nmaprun/>", stderr="")
+
+    policy = ScopePolicy.from_values(["192.168.8.0/24"])
+    no_consent = CommandExecutor(
+        store, session_id, scope=policy,
+        authorization_confirmed=False, process_runner=fake_runner,
+    )
+    with pytest.raises(PermissionError, match="تأكيد"):
+        no_consent.run_tcp_service_scan("192.168.8.1")
+    assert calls == []
+    assert store.list_command_runs(session_id) == []
+
+    executor = CommandExecutor(
+        store, session_id, scope=policy,
+        authorization_confirmed=True, process_runner=fake_runner,
+    )
+    with pytest.raises(PermissionError, match="رفض النطاق"):
+        executor.run_tcp_service_scan("8.8.8.8")
+    assert calls == []
+
+    result = executor.run_tcp_service_scan("192.168.8.1", profile="standard")
+    assert result.status == "success"
+    assert calls and "-sT" in calls[0]
+    assert "-sV" in calls[0]
+    assert "--top-ports" in calls[0]
+    assert "-oX" in calls[0]
+    assert not any(token in calls[0] for token in ("--script", "-sU", "-sS", "-p-"))
+    record = store.list_command_runs(session_id)[0]
+    assert record["target"] == "192.168.8.1"
+    assert record["metadata"]["profile"] == "standard"
+
+
+def test_host_discovery_cidr_must_be_fully_inside_scope(tmp_path, monkeypatch):
+    store, session_id = _store(tmp_path)
+    calls = []
+    monkeypatch.setattr("sf_desktop.execution.shutil.which", lambda program: "/usr/bin/nmap")
+
+    def fake_runner(argv, timeout):
+        calls.append(tuple(argv))
+        return subprocess.CompletedProcess(argv, 0, stdout="<nmaprun/>", stderr="")
+
+    policy = ScopePolicy.from_values(["192.168.8.0/24"])
+    executor = CommandExecutor(
+        store, session_id, scope=policy,
+        authorization_confirmed=True, process_runner=fake_runner,
+    )
+    with pytest.raises(PermissionError):
+        executor.run_host_discovery("192.168.0.0/16")
+    assert not calls
+
+    result = executor.run_host_discovery("192.168.8.0/24")
+    assert result.status == "success"
+    assert calls[0][1:3] == ("-sn", "-T2")
+    assert "--max-rate" in calls[0]
+    assert "-oX" in calls[0]
+    assert store.list_command_runs(session_id)[0]["target"] == "192.168.8.0/24"
+
+
+def test_network_executor_does_not_run_in_closed_session(tmp_path, monkeypatch):
+    store, session_id = _store(tmp_path)
+    store.close_session(session_id)
+    calls = []
+    monkeypatch.setattr("sf_desktop.execution.shutil.which", lambda program: "/usr/bin/ss")
+    executor = CommandExecutor(
+        store, session_id,
+        process_runner=lambda argv, timeout: calls.append(tuple(argv)),
+    )
+    with pytest.raises(Exception, match="مغلقة"):
+        executor.run_local("network.listeners")
+    assert calls == []
