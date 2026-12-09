@@ -399,3 +399,16 @@ def test_network_scan_fails_closed_when_kernel_route_has_no_egress_device(
     assert len(records) == 1
     assert records[0]["check_id"] == "network.route-target"
     assert records[0]["status"] == "failed"
+
+
+
+def test_nmap_interpretation_records_scanner_version():
+    from sf_desktop.execution import _interpret_success
+
+    result = _interpret_success(
+        "discovery.nmap-ping",
+        '<nmaprun scanner="nmap" version="7.95"><host><status state="up"/>'
+        '<address addr="192.168.8.10" addrtype="ipv4"/></host></nmaprun>',
+    )
+    assert "Nmap 7.95" in result
+    assert "192.168.8.10" in result
