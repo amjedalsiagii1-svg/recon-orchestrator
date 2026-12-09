@@ -5,6 +5,7 @@ import subprocess
 import pytest
 
 from sf_desktop.local_audit import (
+    LocalAuditSnapshot,
     collect_local_snapshot,
     parse_default_route_json,
     parse_ip_address_json,
