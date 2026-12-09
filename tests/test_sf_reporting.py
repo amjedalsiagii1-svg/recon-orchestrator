@@ -39,10 +39,12 @@ def test_report_escapes_untrusted_evidence_and_refreshes_same_file(tmp_path):
     second = report_two.read_text(encoding="utf-8")
 
     assert report_one == report_two
-    assert first == second
-    assert "&lt;script&gt;" in first
-    assert "&lt;img" in first
-    assert "<script>alert" not in first
+    for rendered in (first, second):
+        assert "&lt;script&gt;" in rendered
+        assert "&lt;img" in rendered
+        assert "&lt;svg" in rendered
+        assert "<script>alert" not in rendered
+        assert "default-src 'none'" in rendered
     assert len(list(output_dir.glob("*.html"))) == 1
 
 
