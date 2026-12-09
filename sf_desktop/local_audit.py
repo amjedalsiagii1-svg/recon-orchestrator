@@ -75,6 +75,7 @@ def run_readonly_command(program: str, arguments: Sequence[str]) -> str:
     allowed = {
         ("ip", ("-j", "address", "show")),
         ("ip", ("-j", "route", "show", "default")),
+        ("ip", ("-j", "neigh", "show")),
         ("ss", ("-H", "-lntu")),
     }
     normalized = (program, tuple(arguments))
@@ -334,3 +335,82 @@ def collect_local_snapshot(
         dns_servers=dns,
         warnings=tuple(warnings),
     )
+
+@dataclass(frozen=True)
+class NeighborSnapshot:
+    collected_at: str
+    devices: tuple[dict[str, Any], ...]
+    warnings: tuple[str, ...]
+
+
+def parse_neighbor_json(raw: str) -> list[dict[str, Any]]:
+    """Parse only already-cached private/local neighbors; never probe the LAN."""
+    try:
+        data = json.loads(raw)
+    except (TypeError, json.JSONDecodeError) as exc:
+        raise ValueError(f"خرج جدول الجوار ليس JSON صالحاً: {exc}") from exc
+    if not isinstance(data, list):
+        raise ValueError("خرج جدول الجوار يجب أن يكون قائمة")
+
+    found: dict[str, dict[str, Any]] = {}
+    active_states = {"REACHABLE", "DELAY", "PROBE", "PERMANENT"}
+    excluded_states = {"FAILED", "INCOMPLETE"}
+    for item in data[:2048]:
+        if not isinstance(item, dict):
+            continue
+        destination = item.get("dst")
+        try:
+            address = str(ipaddress.ip_address(destination))
+        except (TypeError, ValueError):
+            continue
+        if not _is_local_address(address):
+            continue
+
+        raw_state = item.get("state", [])
+        if isinstance(raw_state, str):
+            states = {raw_state.upper()}
+        elif isinstance(raw_state, list):
+            states = {str(value).upper() for value in raw_state if isinstance(value, str)}
+        else:
+            states = set()
+        if states & excluded_states:
+            continue
+
+        mac = _safe_text(item.get("lladdr"), 17)
+        if mac and not re.fullmatch(r"(?:[0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}", mac):
+            mac = None
+        state = "up" if states & active_states else "unknown"
+        candidate = {
+            "ip": address,
+            "hostname": None,
+            "mac": mac.lower() if mac else None,
+            "vendor": None,
+            "state": state,
+        }
+        previous = found.get(address)
+        if previous is None or (previous.get("mac") is None and candidate["mac"]):
+            found[address] = candidate
+        elif previous["state"] == "unknown" and state == "up":
+            found[address]["state"] = "up"
+
+    return [found[key] for key in sorted(found, key=lambda value: (ipaddress.ip_address(value).version, int(ipaddress.ip_address(value)) ))]
+
+
+def collect_neighbor_snapshot(
+    command_runner: Callable[[str, Sequence[str]], str] = run_readonly_command,
+) -> NeighborSnapshot:
+    """Read the kernel's existing ARP/NDP neighbor cache without sending packets."""
+    warnings: list[str] = []
+    try:
+        raw = command_runner("ip", ("-j", "neigh", "show"))
+        devices = parse_neighbor_json(raw)
+    except (OSError, RuntimeError, ValueError, subprocess.TimeoutExpired) as exc:
+        devices = []
+        warnings.append(f"تعذر قراءة جدول الجوار المحلي: {exc}")
+
+    return NeighborSnapshot(
+        collected_at=datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        devices=tuple(devices),
+        warnings=tuple(warnings),
+    )
+
