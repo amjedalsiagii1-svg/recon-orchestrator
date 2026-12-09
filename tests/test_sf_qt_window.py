@@ -135,6 +135,18 @@ def test_full_eight_step_workflow_produces_evidence_plan_and_report(
     finally:
         window.close()
 
+    resumed = MainWindow()
+    try:
+        assert resumed.session_id is not None
+        assert resumed.neighbor_table.rowCount() == 1
+        assert resumed.neighbor_table.item(0, 0).text() == "192.168.8.1"
+        assert resumed.scope_values == ["192.168.8.0/24"]
+        assert resumed.risk_table.rowCount() == 1
+        assert resumed.remediation_table.rowCount() == 1
+        assert "يوجد تقرير محفوظ" in resumed.report_status.text()
+    finally:
+        resumed.close()
+
 
 def test_scope_step_rejects_unconfirmed_and_public_targets(qapp, tmp_path, monkeypatch):
     monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "xdg-scope"))
