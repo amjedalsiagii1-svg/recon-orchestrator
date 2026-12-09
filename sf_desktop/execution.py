@@ -307,6 +307,79 @@ class CommandExecutor:
             )
         return address in ipaddress.ip_network("fc00::/7")
 
+    def run_http_head_check(
+        self, target: str, port: int, *, scheme: str = "http"
+    ) -> ExecutionResult:
+        """Request headers only from an already-observed open TCP service."""
+        self._require_authorized_target(target)
+        if scheme not in {"http", "https"}:
+            raise ValueError("نوع HTTP غير مدعوم؛ اختر http أو https")
+        if isinstance(port, bool) or not isinstance(port, int) or not 1 <= port <= 65535:
+            raise ValueError("منفذ الخدمة غير صالح")
+
+        observed = [
+            item for item in self.store.list_services(self.session_id)
+            if item.get("ip") == target
+            and item.get("protocol") == "tcp"
+            and item.get("port") == port
+            and item.get("state") == "open"
+        ]
+        if not observed:
+            raise PermissionError(
+                "لا يمكن التحقق من الخدمة: المنفذ TCP لم يُرصد مفتوحاً لهذا الهدف في هذه الجلسة."
+            )
+
+        address = ipaddress.ip_address(target)
+        host = f"[{address.compressed}]" if address.version == 6 else address.compressed
+        url = f"{scheme}://{host}:{port}/"
+        executable = shutil.which("curl")
+        argv = (
+            executable or "curl",
+            "--head",
+            "--silent",
+            "--show-error",
+            "--noproxy", "*",
+            "--connect-timeout", "4",
+            "--max-time", "8",
+            "--max-redirs", "0",
+            "--proto", "=http,https",
+            "--write-out", "\\nSF_HTTP_STATUS:%{http_code}\\nSF_REMOTE_IP:%{remote_ip}\\n",
+            "--url", url,
+        )
+        return self._execute(
+            check_id=f"service.{scheme}-head",
+            phase_id="p6",
+            title=f"قراءة ترويسات {scheme.upper()} دون جسم الاستجابة",
+            argv=argv,
+            target=f"{target}:{port}",
+            timeout=10.0,
+            purpose=(
+                "إرسال طلب HEAD واحد إلى خدمة HTTP المرصودة لقراءة رمز الحالة والترويسات فقط. "
+                "لا يرسل بيانات اعتماد، ولا يتبع التحويلات، ولا يحمّل جسم الصفحة."
+            ),
+            expected=(
+                "HTTP response headers plus SF_HTTP_STATUS and SF_REMOTE_IP markers.",
+                "A 401/403/404/5xx response is an HTTP observation, not proof of a vulnerability.",
+                "For HTTPS, certificate validation remains enabled; certificate failures are not bypassed.",
+            ),
+            success_next=(
+                "فسّر رمز HTTP والترويسات كدليل إعداد. تحقق من HSTS وX-Content-Type-Options "
+                "وContent-Security-Policy وServer header ضمن سياق التطبيق، ولا تستنتج ثغرة من غياب ترويسة واحدة."
+            ),
+            failure_next=(
+                "ميّز بين رفض الاتصال والمهلة وخطأ DNS/TLS. في HTTPS تحقق من اسم الشهادة "
+                "وصلاحيتها وسلسلة الثقة ووقت النظام؛ لا تعطل التحقق من الشهادة لتجاوز الفشل."
+            ),
+            metadata={
+                "execution_class": "authorized-nondestructive-protocol-check",
+                "method": "HTTP HEAD",
+                "scheme": scheme,
+                "port": port,
+                "response_body_downloaded": False,
+                "redirects_followed": False,
+            },
+        )
+
     def _require_authorized_target(self, target: str) -> None:
         if not self.authorization_confirmed:
             raise PermissionError("يلزم تأكيد ملكية الشبكة أو وجود تفويض صريح قبل أي فحص شبكي")
