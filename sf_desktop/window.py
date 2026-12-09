@@ -887,7 +887,7 @@ class MainWindow(QMainWindow):
         try:
             snapshot = collect_local_snapshot()
             digest = hashlib.sha256(
-                snapshot.canonical_json().encode("utf-8")
+                snapshot.fingerprint_json().encode("utf-8")
             ).hexdigest()
             source_name = "قراءة محلية لجهاز Kali"
             result = self.store.import_inventory(
