@@ -910,7 +910,8 @@ class MainWindow(QMainWindow):
         report_detail = "أنشئ التقرير في الخطوة السابعة."
         try:
             if self.session_id:
-                report = PROJECT_ROOT / "reports" / "output" / f"SF-{self.session_id}.html"
+                from sf_desktop import environment
+                report = environment.PROJECT_ROOT / "reports" / "output" / f"SF-{self.session_id}.html"
                 if report.is_file() and not report.is_symlink():
                     html_text = report.read_text(encoding="utf-8")
                     report_ok = (
