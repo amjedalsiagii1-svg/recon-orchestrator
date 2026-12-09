@@ -224,4 +224,7 @@ def test_report_includes_actual_command_output_exit_state_and_next_step(
     assert "فشل التنفيذ" in content
     assert "permission denied" in content
     assert "رمز الخروج" in content
+    assert "وقت الانتهاء" in content
+    assert "المهلة" in content
+    assert "تحليل بيئة الشبكة" in content
     assert "SHA-256 للخرج" in content
