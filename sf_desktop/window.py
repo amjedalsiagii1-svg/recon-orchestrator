@@ -1,8 +1,7 @@
-"""SF's focused eight-step desktop workflow.
+"""SF eight-stage, evidence-driven network assessment workflow.
 
-Only actions that produce a traceable local result are exposed. The current
-workflow uses local read-only facts and explicitly authorized passive neighbor
-cache data; it does not activate legacy network scanners or exploit modules.
+The UI only exposes bounded, auditable checks. Network operations require an
+explicit authorisation assertion and a target/network inside the saved scope.
 """
 from __future__ import annotations
 
@@ -30,11 +29,11 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from sf_desktop.advisor import review_local_services
-from sf_desktop.execution import CommandExecutor
+from sf_desktop.execution import CommandExecutor, ExecutionResult
 from sf_desktop.local_audit import collect_local_snapshot, collect_neighbor_snapshot
+from sf_desktop.nmap_xml import NmapImportError, parse_nmap_xml
 from sf_desktop.reporting import ReportError, generate_session_report
-from sf_desktop.scope_guard import MAX_SCOPE_ADDRESSES, validate_scope_entry
+from sf_desktop.scope_guard import MAX_SCOPE_ADDRESSES, ScopePolicy, validate_scope_entry
 from sf_desktop.storage import SFStore, StoreError
 
 
@@ -46,16 +45,14 @@ QMainWindow, QWidget {
     font-size: 13px;
 }
 QFrame#Sidebar { background: #101a2b; border-left: 1px solid #26364d; }
-QFrame#TopBar, QFrame#Card, QFrame#Hero, QFrame#Notice {
+QFrame#TopBar, QFrame#Hero {
     background: #111d2e; border: 1px solid #26364d; border-radius: 13px;
 }
 QFrame#Hero { background: #102b35; border: 1px solid #23616a; }
-QFrame#Notice { background: #2b2518; border: 1px solid #66502b; }
 QLabel#BrandMark { color: #65d6c5; font-size: 29px; font-weight: 900; letter-spacing: 2px; }
 QLabel#BrandCaption, QLabel#Muted { color: #91a4bd; }
 QLabel#PageTitle { font-size: 23px; font-weight: 800; color: #f4f8fc; }
 QLabel#SectionTitle { font-size: 16px; font-weight: 700; color: #edf4fb; }
-QLabel#Metric { font-size: 22px; font-weight: 800; color: #72ddca; }
 QLabel#StatusPill {
     background: #173b43; color: #8ee4d5; border: 1px solid #286c70;
     border-radius: 10px; padding: 6px 10px; font-weight: 700;
@@ -66,9 +63,7 @@ QPushButton {
 }
 QPushButton:hover { background: #243a54; }
 QPushButton:disabled { color: #607086; background: #172131; border-color: #26364d; }
-QPushButton#ActionButton {
-    background: #176b69; color: #ffffff; border: 0; font-weight: 700;
-}
+QPushButton#ActionButton { background: #176b69; color: #ffffff; border: 0; font-weight: 700; }
 QPushButton#ActionButton:hover { background: #21817d; }
 QPushButton#NavButton {
     text-align: right; padding: 10px 12px; color: #aebdd0;
@@ -93,55 +88,64 @@ QCheckBox { color: #dce7f3; spacing: 8px; }
 
 
 STEPS = (
-    ("01", "بيئة الشبكة", "تحديد نوع البيئة وقراءة معلومات الجهاز المحلي."),
-    ("02", "الأجهزة", "عرض الأجهزة التي ظهرت مسبقاً في جدول الجوار المحلي."),
-    ("03", "النطاق", "اعتماد عناوين خاصة محددة قبل أي تقييم لاحق."),
-    ("04", "الخدمات", "عرض الأصول والخدمات التي تتوفر عنها أدلة فعلية."),
-    ("05", "تقييم المخاطر", "مراجعة إعدادات الخدمات المرصودة دون اختلاق ثغرات."),
-    ("06", "المعالجة", "استخراج خطوات معالجة مرتبطة بكل دليل."),
-    ("07", "التقرير", "إنشاء تقرير HTML واحد للجلسة."),
-    ("08", "ضمان الجودة", "التحقق من اكتمال السجلات وسلامة التقرير."),
+    ("01", "تحليل بيئة الشبكة", "فهم الواجهات والمسارات والبوابة وDNS قبل اختيار نطاق الفحص."),
+    ("02", "النطاق وسياسة التقييم", "تسجيل التفويض وحدود الأهداف وملف الفحص قبل أي اتصال شبكي."),
+    ("03", "اكتشاف الأصول", "جمع الأصول بطرق سلبية أو باكتشاف محدود داخل النطاق المعتمد."),
+    ("04", "اختيار الأهداف", "اختيار الأصول التي ستدخل فحص الخدمات وتثبيت قرار الاختيار."),
+    ("05", "المنافذ والخدمات", "فحص TCP محدود وتحديد الخدمة مع حفظ XML والخرج الفعلي."),
+    ("06", "التحقق من الخدمات", "إجراء تحقق بروتوكولي أولي للخدمات المرصودة فقط."),
+    ("07", "المخاطر والمعالجة", "تفسير الأدلة وتحديد ما يستحق المراجعة وخطوات المعالجة والتحقق."),
+    ("08", "التقرير وضمان الجودة", "إنشاء تقرير HTML شامل وفحص اكتمال الأدلة وسجل التنفيذ."),
 )
 
 
 def _label(value: str, name: str = "") -> QLabel:
-    label = QLabel(value)
-    label.setWordWrap(True)
+    widget = QLabel(value)
+    widget.setWordWrap(True)
     if name:
-        label.setObjectName(name)
-    return label
+        widget.setObjectName(name)
+    return widget
 
 
 def _page() -> tuple[QWidget, QVBoxLayout]:
     widget = QWidget()
     layout = QVBoxLayout(widget)
     layout.setContentsMargins(4, 4, 4, 4)
-    layout.setSpacing(14)
+    layout.setSpacing(13)
     return widget, layout
 
 
-def _table(headers: list[str], max_height: int | None = None) -> QTableWidget:
+def _table(headers: list[str], *, max_height: int | None = None, multi: bool = False) -> QTableWidget:
     widget = QTableWidget(0, len(headers))
     widget.setHorizontalHeaderLabels(headers)
     widget.setAlternatingRowColors(True)
     widget.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
     widget.setWordWrap(True)
+    widget.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+    widget.setSelectionMode(
+        QAbstractItemView.SelectionMode.ExtendedSelection
+        if multi else QAbstractItemView.SelectionMode.SingleSelection
+    )
     widget.horizontalHeader().setStretchLastSection(True)
     if max_height:
         widget.setMaximumHeight(max_height)
     return widget
 
 
-class MainWindow(QMainWindow):
-    """Eight-stage SF assessment workflow."""
+def _cell(table: QTableWidget, row: int, values: tuple[object, ...]) -> None:
+    table.insertRow(row)
+    for column, value in enumerate(values):
+        table.setItem(row, column, QTableWidgetItem(str(value if value is not None else "—")))
 
-    NAV_ITEMS = [(title, index) for index, (_number, title, _detail) in enumerate(STEPS)]
+
+class MainWindow(QMainWindow):
+    """Eight-stage SF assessment workflow with persistent scope and execution evidence."""
 
     def __init__(self) -> None:
         super().__init__()
         self.setWindowTitle("SF | منصة التقييم الأمني")
-        self.setMinimumSize(1080, 700)
-        self.resize(1360, 840)
+        self.setMinimumSize(1100, 720)
+        self.resize(1380, 880)
 
         try:
             self.store: SFStore | None = SFStore()
@@ -153,24 +157,14 @@ class MainWindow(QMainWindow):
         self.session_id: str | None = None
         self.current_step = 0
         self.scope_values: list[str] = []
-        self.local_services: list[dict] = []
-        self.local_reviews: list[dict[str, str]] = []
+        self.selected_targets: list[str] = []
         self.report_path: str | None = None
         self._load_latest_open_session()
         self._build_ui()
         self._refresh_all()
         self._go_step(0)
 
-    def _load_latest_open_session(self) -> None:
-        if self.store is None:
-            return
-        try:
-            sessions = self.store.list_sessions(limit=1)
-            if sessions and sessions[0]["status"] == "open":
-                self.session_id = sessions[0]["id"]
-                self._load_scope_values()
-        except (StoreError, OSError):
-            return
+    # ---- Window and stage construction ---------------------------------
 
     def _build_ui(self) -> None:
         root_widget = QWidget()
@@ -180,12 +174,12 @@ class MainWindow(QMainWindow):
 
         sidebar = QFrame()
         sidebar.setObjectName("Sidebar")
-        sidebar.setFixedWidth(230)
+        sidebar.setFixedWidth(246)
         side = QVBoxLayout(sidebar)
         side.setContentsMargins(15, 22, 15, 18)
         side.setSpacing(7)
         side.addWidget(_label("SF", "BrandMark"))
-        side.addWidget(_label("مسار التقييم الأمني", "BrandCaption"))
+        side.addWidget(_label("منصة التقييم الأمني", "BrandCaption"))
         side.addSpacing(18)
 
         self.nav_buttons: list[QPushButton] = []
@@ -198,8 +192,8 @@ class MainWindow(QMainWindow):
             self.nav_buttons.append(button)
             side.addWidget(button)
         side.addStretch(1)
-        side.addWidget(_label("ثماني خطوات فقط", "BrandCaption"))
-        side.addWidget(_label("تحليل محلي ومصرّح", "BrandCaption"))
+        side.addWidget(_label("ثماني مراحل مترابطة", "BrandCaption"))
+        side.addWidget(_label("كل نتيجة مرتبطة بمصدرها", "BrandCaption"))
 
         content = QWidget()
         content_layout = QVBoxLayout(content)
@@ -211,7 +205,7 @@ class MainWindow(QMainWindow):
         top_layout = QHBoxLayout(top)
         top_layout.setContentsMargins(17, 11, 17, 11)
         title_box = QVBoxLayout()
-        self.page_title = _label("بيئة الشبكة", "PageTitle")
+        self.page_title = _label(STEPS[0][1], "PageTitle")
         self.page_detail = _label(STEPS[0][2], "Muted")
         title_box.addWidget(self.page_title)
         title_box.addWidget(self.page_detail)
@@ -224,13 +218,13 @@ class MainWindow(QMainWindow):
         self.stack = QStackedWidget()
         builders = (
             self._build_environment_step,
-            self._build_devices_step,
             self._build_scope_step,
+            self._build_discovery_step,
+            self._build_targets_step,
             self._build_services_step,
-            self._build_risk_step,
+            self._build_verification_step,
             self._build_remediation_step,
-            self._build_report_step,
-            self._build_quality_step,
+            self._build_report_quality_step,
         )
         for builder in builders:
             self.stack.addWidget(builder())
@@ -259,38 +253,38 @@ class MainWindow(QMainWindow):
         hero.setObjectName("Hero")
         box = QVBoxLayout(hero)
         box.setContentsMargins(20, 18, 20, 18)
-        box.addWidget(_label("ابدأ من بيئة الشبكة", "SectionTitle"))
+        box.addWidget(_label("المرحلة الأولى: اعرف بيئة الاتصال قبل التقييم", "SectionTitle"))
         box.addWidget(_label(
-            "يقرأ SF معلومات جهاز Kali الحالي فقط: واجهات الاتصال والعناوين والبوابة وDNS "
-            "ومنافذ الاستماع المحلية. اختر نوع البيئة ثم ابدأ التقييم.",
+            "يجمع SF معلومات الجهاز والواجهات والعناوين وجدول التوجيه وDNS ومقابس الاستماع. "
+            "التسمية التي تختارها أدناه مدخل بشري، ولا تستبدل الحقائق التي يجمعها النظام.",
             "Muted",
         ))
         layout.addWidget(hero)
 
         row = QHBoxLayout()
-        row.addWidget(_label("نوع بيئة الشبكة", "SectionTitle"))
+        row.addWidget(_label("وصف البيئة من المستخدم", "SectionTitle"))
         self.network_profile = QComboBox()
         self.network_profile.addItems([
+            "غير محدد",
             "شبكة منزلية",
             "شبكة مؤسسة أو شركة",
             "شبكة ضيوف",
             "نقطة اتصال هاتف",
             "مزود إنترنت لاسلكي",
             "شبكة عامة أو بوابة دخول",
-            "أخرى / غير معروف",
+            "أخرى",
         ])
         row.addWidget(self.network_profile, 1)
         layout.addLayout(row)
 
-        self.start_button = QPushButton("ابدأ التقييم واجمع معلومات البيئة")
+        self.start_button = QPushButton("بدء جلسة جديدة / تحديث لقطة البيئة")
         self.start_button.setObjectName("ActionButton")
         self.start_button.clicked.connect(self._start_or_refresh_assessment)
         layout.addWidget(self.start_button)
-
-        self.session_summary = _label("لم يبدأ تقييم بعد.", "SectionTitle")
+        self.session_summary = _label("لم تبدأ جلسة بعد.", "SectionTitle")
         layout.addWidget(self.session_summary)
         self.environment_summary = _label(
-            "بعد بدء التقييم ستظهر هنا معلومات الاتصال التي قرأها SF من جهازك.",
+            "ستظهر هنا الحقائق التي جُمعت من الجهاز، مع فصل المدخل البشري عن المعلومة المرصودة.",
             "Muted",
         )
         layout.addWidget(self.environment_summary)
@@ -299,172 +293,227 @@ class MainWindow(QMainWindow):
         layout.addStretch(1)
         return page
 
-    def _build_devices_step(self) -> QWidget:
-        page, layout = _page()
-        layout.addWidget(_label("الأجهزة التي رصدها النظام مسبقاً", "SectionTitle"))
-        layout.addWidget(_label(
-            "يقرأ SF جدول ARP/NDP المحفوظ داخل النظام فقط. لا يرسل طلبات اكتشاف ولا يفحص الشبكة. "
-            "قد تكون القائمة ناقصة أو تحتوي سجلات قديمة؛ غياب جهاز منها لا يعني أنه غير موجود.",
-            "Muted",
-        ))
-        self.neighbor_authorization = QCheckBox(
-            "أؤكد أن لدي صلاحية تقييم الأجهزة التي سأضيفها لاحقاً إلى النطاق."
-        )
-        layout.addWidget(self.neighbor_authorization)
-        self.neighbor_button = QPushButton("قراءة جدول الأجهزة المحلي")
-        self.neighbor_button.setObjectName("ActionButton")
-        self.neighbor_button.clicked.connect(self._read_neighbor_cache)
-        layout.addWidget(self.neighbor_button)
-        self.neighbor_table = _table(["عنوان IP", "عنوان MAC", "الحالة"])
-        self.neighbor_table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
-        self.neighbor_table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
-        layout.addWidget(self.neighbor_table, 1)
-        self.neighbor_status = _label("لم تتم قراءة جدول الأجهزة بعد.", "Muted")
-        layout.addWidget(self.neighbor_status)
-        return page
-
     def _build_scope_step(self) -> QWidget:
         page, layout = _page()
-        layout.addWidget(_label("النطاق الذي ستقتصر عليه المراجعة", "SectionTitle"))
+        layout.addWidget(_label("ثبّت النطاق وسياسة التقييم قبل أي اكتشاف نشط", "SectionTitle"))
         layout.addWidget(_label(
-            "أضف عنوان IP خاصاً أو شبكة CIDR صغيرة. يقبل SF العناوين الخاصة والمحلية فقط، "
-            "ويرفض أسماء المضيفين والعناوين العامة والنطاقات الواسعة.",
+            "أدخل عنوان IP خاصاً أو شبكة CIDR محلية محدودة. يرفض SF أسماء المضيفين والعناوين العامة "
+            "والنطاقات الواسعة. تأكيد التفويض شرط تشغيلي وليس دليلاً مستقلاً على الملكية.",
             "Muted",
         ))
-        layout.addWidget(_label(
-            "يُستخدم تأكيد التفويض من الخطوة الثانية عند اعتماد أي عنوان أو شبكة هنا.",
-            "Muted",
-        ))
+        self.authorization_checkbox = QCheckBox(
+            "أؤكد أن لدي ملكية أو تفويضاً صريحاً من مالك كل عنوان سأضيفه إلى النطاق."
+        )
+        layout.addWidget(self.authorization_checkbox)
         row = QHBoxLayout()
         self.scope_input = QLineEdit()
-        self.scope_input.setPlaceholderText("مثال: 192.168.1.10 أو 192.168.1.0/24")
+        self.scope_input.setPlaceholderText("مثال: 192.168.8.0/24 أو 192.168.8.1")
         row.addWidget(self.scope_input, 1)
-        self.scope_add_button = QPushButton("إضافة النطاق")
+        self.scope_add_button = QPushButton("إضافة إلى النطاق")
         self.scope_add_button.setObjectName("ActionButton")
         self.scope_add_button.clicked.connect(self._add_scope_entry)
         row.addWidget(self.scope_add_button)
         layout.addLayout(row)
-        self.scope_device_button = QPushButton("اعتماد الجهاز المحدد من الخطوة 2")
-        self.scope_device_button.clicked.connect(self._add_selected_neighbor_to_scope)
-        layout.addWidget(self.scope_device_button)
-        self.scope_table = _table(["النطاق المعتمد", "التحقق", "النتيجة"])
+
+        policy_row = QHBoxLayout()
+        policy_row.addWidget(_label("ملف الفحص", "SectionTitle"))
+        self.impact_profile = QComboBox()
+        self.impact_profile.addItem("محافظ — أهم 20 منفذاً لكل هدف", "quick")
+        self.impact_profile.addItem("قياسي — أهم 100 منفذ لكل هدف", "standard")
+        policy_row.addWidget(self.impact_profile, 1)
+        layout.addLayout(policy_row)
+        layout.addWidget(_label(
+            "الفحص النشط المتاح حالياً هو TCP connect مع تعريف خدمة خفيف ومعدل محدود. "
+            "لا يتضمن استغلالاً أو تخمين كلمات مرور أو UDP أو فحصاً شاملاً لكل المنافذ.",
+            "Muted",
+        ))
+        self.scope_table = _table(["النطاق المعتمد", "الصيغة", "الحالة"])
         layout.addWidget(self.scope_table, 1)
-        self.scope_status = _label("لم تتم إضافة نطاق بعد.", "Muted")
+        self.scope_status = _label("لم يُعتمد نطاق بعد.", "Muted")
         layout.addWidget(self.scope_status)
+        return page
+
+    def _build_discovery_step(self) -> QWidget:
+        page, layout = _page()
+        layout.addWidget(_label("اكتشاف الأصول داخل النطاق فقط", "SectionTitle"))
+        layout.addWidget(_label(
+            "ابدأ بقراءة ذاكرة ARP/NDP المحلية؛ وقد تكون ناقصة أو قديمة. "
+            "يمكنك بعد تثبيت النطاق والتفويض تشغيل اكتشاف مضيفين محدود داخل شبكة مختارة.",
+            "Muted",
+        ))
+        self.neighbor_button = QPushButton("قراءة ذاكرة الجوار المحلية (سلبي)")
+        self.neighbor_button.setObjectName("ActionButton")
+        self.neighbor_button.clicked.connect(self._read_neighbor_cache)
+        layout.addWidget(self.neighbor_button)
+
+        row = QHBoxLayout()
+        row.addWidget(_label("شبكة داخل النطاق", "SectionTitle"))
+        self.discovery_network_combo = QComboBox()
+        row.addWidget(self.discovery_network_combo, 1)
+        layout.addLayout(row)
+        self.discovery_button = QPushButton("اكتشاف المضيفين داخل الشبكة المحددة")
+        self.discovery_button.clicked.connect(self._run_host_discovery)
+        layout.addWidget(self.discovery_button)
+
+        self.discovery_table = _table(
+            ["عنوان IP", "اسم المضيف", "MAC", "المصنّع", "الحالة", "مصدر الرصد"], 390
+        )
+        layout.addWidget(self.discovery_table, 1)
+        self.discovery_status = _label("لم يبدأ اكتشاف الأصول بعد.", "Muted")
+        layout.addWidget(self.discovery_status)
+        return page
+
+    def _build_targets_step(self) -> QWidget:
+        page, layout = _page()
+        layout.addWidget(_label("اختيار الأهداف وبناء ملفات الأصول", "SectionTitle"))
+        layout.addWidget(_label(
+            "حدد فقط الأجهزة التي تريد تقييمها. الأصول من الجهاز المحلي الحالي مستبعدة من قائمة أهداف الشبكة. "
+            "لا يتحول عنوان في الذاكرة المحلية إلى هدف قبل أن يقع داخل النطاق المعتمد.",
+            "Muted",
+        ))
+        self.targets_table = _table(
+            ["اختيار", "IP", "اسم المضيف", "MAC", "المصنّع", "الحالة", "مصدر الدليل"],
+            multi=True,
+        )
+        layout.addWidget(self.targets_table, 1)
+        row = QHBoxLayout()
+        self.select_targets_button = QPushButton("اعتماد الصفوف المحددة كأهداف")
+        self.select_targets_button.setObjectName("ActionButton")
+        self.select_targets_button.clicked.connect(self._save_selected_targets)
+        row.addWidget(self.select_targets_button)
+        self.targets_status = _label("لم تُعتمد أهداف بعد.", "Muted")
+        layout.addWidget(row)
+        layout.addWidget(self.targets_status)
         return page
 
     def _build_services_step(self) -> QWidget:
         page, layout = _page()
-        layout.addWidget(_label("الأصول والخدمات التي تتوفر عنها أدلة", "SectionTitle"))
+        layout.addWidget(_label("اكتشاف المنافذ والخدمات", "SectionTitle"))
         layout.addWidget(_label(
-            "يعرض الجدول الأجهزة من مصادرها المسجلة، والخدمات المحلية التي يستمع لها جهاز Kali. "
-            "لا تُنسب منافذ الجهاز المحلي إلى الأجهزة الأخرى، ولا تُعرض خدمة لم يتم رصدها.",
+            "يفحص SF الهدف المختار فقط باستخدام TCP connect وملف منافذ محدود. "
+            "يعرض المنافذ المفتوحة والمغلقة والمفلترة كما أعادها الفحص، مع المنتج والإصدار عندما يقدمهما الخادم.",
             "Muted",
         ))
-        self.assets_table = _table(["عنوان IP", "اسم الجهاز", "MAC", "الحالة", "مصدر الدليل"], 230)
-        layout.addWidget(self.assets_table)
-        layout.addWidget(_label("منافذ الاستماع على جهاز Kali الحالي", "SectionTitle"))
-        self.services_table = _table([
-            "البروتوكول", "المنفذ", "الحالة المحلية", "عنوان الربط", "المصدر"
-        ])
-        layout.addWidget(self.services_table, 1)
-        self.inventory_status = _label("", "Muted")
-        layout.addWidget(self.inventory_status)
+        row = QHBoxLayout()
+        row.addWidget(_label("الهدف المعتمد", "SectionTitle"))
+        self.scan_target_combo = QComboBox()
+        row.addWidget(self.scan_target_combo, 1)
+        row.addWidget(_label("الملف", "SectionTitle"))
+        self.scan_profile_combo = QComboBox()
+        self.scan_profile_combo.addItem("محافظ (20)", "quick")
+        self.scan_profile_combo.addItem("قياسي (100)", "standard")
+        row.addWidget(self.scan_profile_combo)
+        layout.addLayout(row)
+        self.scan_services_button = QPushButton("فحص خدمات TCP للهدف المحدد")
+        self.scan_services_button.setObjectName("ActionButton")
+        self.scan_services_button.clicked.connect(self._run_service_scan)
+        layout.addWidget(self.scan_services_button)
+        self.scan_services_table = _table(
+            ["الهدف", "البروتوكول", "المنفذ", "الحالة", "الخدمة", "المنتج", "الإصدار", "المصدر"],
+            390,
+        )
+        layout.addWidget(self.scan_services_table, 1)
+        self.scan_services_status = _label(
+            "لا تُستنتج ثغرة من رقم منفذ أو اسم خدمة وحده.", "Muted"
+        )
+        layout.addWidget(self.scan_services_status)
         return page
 
-    def _build_risk_step(self) -> QWidget:
+    def _build_verification_step(self) -> QWidget:
         page, layout = _page()
-        layout.addWidget(_label("نتائج مراجعة الإعدادات", "SectionTitle"))
+        layout.addWidget(_label("التحقق البروتوكولي للخدمات المرصودة", "SectionTitle"))
         layout.addWidget(_label(
-            "يحلل SF عناوين ربط مقابس الجهاز المحلي ويشرح ما يستحق المراجعة. "
-            "هذه النتائج ليست فحص ثغرات، ولا تثبت إمكانية الوصول عن بعد.",
+            "يتاح حالياً تحقق HTTP HEAD للخدمات التي رُصدت مفتوحة على TCP. "
+            "لا ينزّل جسم الصفحة ولا يرسل بيانات دخول ولا يتبع التحويلات. "
+            "في HTTPS يبقى التحقق من الشهادة مفعّلاً.",
             "Muted",
         ))
-        self.risk_button = QPushButton("حلّل أدلة الخدمات المسجلة")
-        self.risk_button.setObjectName("ActionButton")
-        self.risk_button.clicked.connect(self._run_risk_review)
-        layout.addWidget(self.risk_button)
-        self.risk_table = _table([
-            "المنفذ", "التصنيف", "عنوان الربط", "الملاحظة", "الإجراء المقترح"
-        ])
-        layout.addWidget(self.risk_table, 1)
-        self.risk_status = _label("لم تبدأ مراجعة الإعدادات بعد.", "Muted")
-        layout.addWidget(self.risk_status)
+        row = QHBoxLayout()
+        row.addWidget(_label("الخدمة المفتوحة", "SectionTitle"))
+        self.verify_service_combo = QComboBox()
+        row.addWidget(self.verify_service_combo, 1)
+        self.verify_scheme_combo = QComboBox()
+        self.verify_scheme_combo.addItem("HTTP", "http")
+        self.verify_scheme_combo.addItem("HTTPS", "https")
+        row.addWidget(self.verify_scheme_combo)
+        layout.addLayout(row)
+        self.verify_http_button = QPushButton("تنفيذ تحقق HTTP HEAD")
+        self.verify_http_button.setObjectName("ActionButton")
+        self.verify_http_button.clicked.connect(self._run_http_verification)
+        layout.addWidget(self.verify_http_button)
+        self.verification_table = _table(
+            ["الهدف", "التحقق", "رمز الخروج", "التفسير", "الخطوة التالية"], 360
+        )
+        layout.addWidget(self.verification_table, 1)
+        self.verification_status = _label(
+            "لا يُصنّف رد HTTP وحده على أنه ثغرة أو دليل على سلامة التطبيق.", "Muted"
+        )
+        layout.addWidget(self.verification_status)
         return page
 
     def _build_remediation_step(self) -> QWidget:
         page, layout = _page()
-        layout.addWidget(_label("خطة المعالجة المرتبطة بالأدلة", "SectionTitle"))
+        layout.addWidget(_label("تفسير الأدلة وخطة المعالجة", "SectionTitle"))
         layout.addWidget(_label(
-            "تظهر هنا خطوات المراجعة والإصلاح الناتجة عن الأدلة الفعلية. "
-            "SF لا يغيّر إعدادات الجهاز ولا يوقف الخدمات تلقائياً.",
+            "تفصل هذه المرحلة بين ملاحظة فنية وبين finding مؤكدة. "
+            "مؤشرات HTTP والترويسات تُعرض كملاحظات تحتاج إلى سياق؛ لا تُعطى CVE أو درجة خطورة دون مطابقة موثوقة.",
             "Muted",
         ))
-        self.remediation_button = QPushButton("إنشاء خطة المعالجة وحفظها")
-        self.remediation_button.setObjectName("ActionButton")
-        self.remediation_button.clicked.connect(self._save_remediation_plan)
-        layout.addWidget(self.remediation_button)
-        self.remediation_table = _table(["البند", "سبب المراجعة", "الخطوة المقترحة"])
+        self.analyze_evidence_button = QPushButton("حلّل مخرجات الخدمات المسجلة")
+        self.analyze_evidence_button.setObjectName("ActionButton")
+        self.analyze_evidence_button.clicked.connect(self._analyze_session_evidence)
+        layout.addWidget(self.analyze_evidence_button)
+        self.remediation_table = _table(
+            ["الأصل / الخدمة", "الملاحظة", "ما تعنيه", "الإجراء المقترح", "التحقق بعد المعالجة"],
+            420,
+        )
         layout.addWidget(self.remediation_table, 1)
-        self.remediation_status = _label("", "Muted")
+        self.remediation_status = _label(
+            "لم تُسند درجات خطورة تلقائية إلى المنافذ؛ لا يوجد تحقق CVE مؤتمت في هذه النسخة.", "Muted"
+        )
         layout.addWidget(self.remediation_status)
         return page
 
-    def _build_report_step(self) -> QWidget:
+    def _build_report_quality_step(self) -> QWidget:
         page, layout = _page()
-        layout.addWidget(_label("التقرير النهائي", "SectionTitle"))
+        layout.addWidget(_label("التقرير وضمان الجودة", "SectionTitle"))
         layout.addWidget(_label(
-            "ينشئ SF ملف HTML واحداً للجلسة الحالية ويحدّث الملف نفسه عند إعادة التوليد. "
-            "يحتوي التقرير على الأصول والأدلة والملاحظات وخطة المعالجة وحدود ما تم فحصه فعلياً.",
+            "ينشئ SF ملف HTML واحداً للجلسة. يحتوي التقرير على الحقائق والنطاق والأصول والخدمات "
+            "وسجل الأوامر الفعلية ومخرجاتها وتفسيرها والخطوات التالية وخطة المعالجة وحدود التغطية.",
             "Muted",
         ))
+        row = QHBoxLayout()
         self.report_button = QPushButton("إنشاء / تحديث تقرير HTML")
         self.report_button.setObjectName("ActionButton")
         self.report_button.clicked.connect(self._generate_report)
-        layout.addWidget(self.report_button)
+        row.addWidget(self.report_button)
+        self.quality_button = QPushButton("تنفيذ فحوص الجودة")
+        self.quality_button.clicked.connect(self._run_quality_review)
+        row.addWidget(self.quality_button)
+        layout.addLayout(row)
         self.report_status = _label("لم يُنشأ التقرير بعد.", "SectionTitle")
         layout.addWidget(self.report_status)
         self.report_path_label = _label("", "Muted")
         layout.addWidget(self.report_path_label)
-        layout.addStretch(1)
-        return page
-
-    def _build_quality_step(self) -> QWidget:
-        page, layout = _page()
-        layout.addWidget(_label("مراجعة جودة التقييم", "SectionTitle"))
-        layout.addWidget(_label(
-            "يتحقق SF من وجود الجلسة والأدلة والنطاق والتقرير، ويكشف العناصر الناقصة قبل اعتماد النتيجة.",
-            "Muted",
-        ))
-        self.quality_button = QPushButton("نفّذ مراجعة الجودة النهائية")
-        self.quality_button.setObjectName("ActionButton")
-        self.quality_button.clicked.connect(self._run_quality_review)
-        layout.addWidget(self.quality_button)
-        self.quality_table = _table(["الفحص", "الحالة", "التفاصيل"])
+        self.quality_table = _table(["فحص الجودة", "الحالة", "التفاصيل"])
         layout.addWidget(self.quality_table, 1)
         self.quality_summary = _label("لم تُنفّذ مراجعة الجودة بعد.", "Muted")
         layout.addWidget(self.quality_summary)
         return page
 
-    def _recorded_local_command(self, program: str, arguments) -> str:
-        if not self.store or not self.session_id:
-            raise StoreError("لا توجد جلسة مفتوحة لتسجيل تنفيذ الأمر")
-        check_ids = {
-            ("ip", ("-j", "address", "show")): "network.interfaces",
-            ("ip", ("-j", "route", "show", "table", "main")): "network.routes",
-            ("ip", ("-j", "neigh", "show")): "network.neighbors",
-            ("ss", ("-H", "-lntu")): "network.listeners",
-        }
-        key = (program, tuple(arguments))
-        check_id = check_ids.get(key)
-        if check_id is None:
-            raise ValueError("الأمر غير موجود في قائمة SF المحلية المسموحة")
-        result = CommandExecutor(self.store, self.session_id).run_local(check_id)
-        if result.status != "success":
-            raise RuntimeError(
-                f"{result.interpretation}\n{result.stderr}".strip()
-            )
-        return result.stdout
+    # ---- Session and execution helpers ---------------------------------
+
+    def _load_latest_open_session(self) -> None:
+        if not self.store:
+            return
+        try:
+            sessions = self.store.list_sessions(limit=1)
+            if sessions and sessions[0]["status"] == "open":
+                self.session_id = sessions[0]["id"]
+                self._load_scope_values()
+                self._load_selected_targets()
+        except (StoreError, OSError):
+            return
 
     def _active_session(self) -> dict | None:
         if not self.store or not self.session_id:
@@ -479,10 +528,58 @@ class MainWindow(QMainWindow):
         if session is None or session["status"] != "open":
             QMessageBox.information(
                 self, "ابدأ التقييم أولاً",
-                "انتقل إلى الخطوة الأولى وابدأ التقييم قبل استخدام هذه الخطوة.",
+                "انتقل إلى المرحلة الأولى وابدأ جلسة قبل تنفيذ هذه العملية.",
             )
             return False
         return True
+
+    def _require_authorized_scope(self) -> bool:
+        if not self._require_session():
+            return False
+        if not self.authorization_checkbox.isChecked():
+            QMessageBox.warning(
+                self, "تأكيد التفويض مطلوب",
+                "أكد وجود ملكية أو تفويض صريح في المرحلة الثانية قبل أي اكتشاف أو فحص نشط.",
+            )
+            return False
+        if not self.scope_values:
+            QMessageBox.warning(
+                self, "النطاق غير محدد",
+                "أضف نطاقاً صالحاً ومعتمداً في المرحلة الثانية قبل متابعة الاكتشاف.",
+            )
+            return False
+        return True
+
+    def _scope_policy(self) -> ScopePolicy:
+        return ScopePolicy.from_values(self.scope_values)
+
+    def _executor(self) -> CommandExecutor:
+        if not self.store or not self.session_id:
+            raise StoreError("لا توجد جلسة مفتوحة.")
+        return CommandExecutor(
+            self.store,
+            self.session_id,
+            scope=self._scope_policy(),
+            authorization_confirmed=self.authorization_checkbox.isChecked(),
+        )
+
+    def _recorded_local_command(self, program: str, arguments) -> str:
+        if not self.store or not self.session_id:
+            raise StoreError("لا توجد جلسة مفتوحة لتسجيل تنفيذ الأمر")
+        check_ids = {
+            ("ip", ("-j", "address", "show")): "network.interfaces",
+            ("ip", ("-j", "route", "show", "table", "main")): "network.routes",
+            ("ip", ("-j", "neigh", "show")): "network.neighbors",
+            ("ss", ("-H", "-lntu")): "network.listeners",
+        }
+        check_id = check_ids.get((program, tuple(arguments)))
+        if not check_id:
+            raise ValueError("الأمر غير موجود في قائمة SF المحلية المسموحة")
+        result = CommandExecutor(self.store, self.session_id).run_local(check_id)
+        if result.status != "success":
+            raise RuntimeError(f"{result.interpretation}
+{result.stderr}".strip())
+        return result.stdout
 
     def _evidence_exists(self, source: str, title: str) -> bool:
         if not self.store or not self.session_id:
@@ -494,6 +591,32 @@ class MainWindow(QMainWindow):
             )
         except (StoreError, OSError):
             return False
+
+    def _session_evidence(self) -> list[dict]:
+        if not self.store or not self.session_id:
+            return []
+        try:
+            return self.store.list_evidence(self.session_id)
+        except (StoreError, OSError):
+            return []
+
+    def _add_evidence_once(
+        self, *, source: str, category: str, title: str, detail: str,
+        confidence: float, payload: dict,
+    ) -> None:
+        if self._evidence_exists(source, title):
+            return
+        self.store.add_evidence(
+            self.session_id,
+            source=source,
+            category=category,
+            title=title,
+            detail=detail,
+            confidence=confidence,
+            payload=payload,
+        )
+
+    # ---- Stage 1: environment ------------------------------------------
 
     def _start_or_refresh_assessment(self) -> None:
         if self.store is None:
@@ -508,11 +631,8 @@ class MainWindow(QMainWindow):
                 stamp = datetime.now().astimezone().strftime("%Y-%m-%d %H:%M")
                 session = self.store.create_session(f"تقييم SF {stamp}")
                 self.session_id = session["id"]
-
             snapshot = collect_local_snapshot(self._recorded_local_command)
-            digest = hashlib.sha256(
-                snapshot.fingerprint_json().encode("utf-8")
-            ).hexdigest()
+            digest = hashlib.sha256(snapshot.fingerprint_json().encode("utf-8")).hexdigest()
             result = self.store.import_inventory(
                 self.session_id,
                 source_name="قراءة محلية لجهاز Kali",
@@ -523,151 +643,94 @@ class MainWindow(QMainWindow):
                 authorization_confirmed=False,
             )
             profile = self.network_profile.currentText()
-            profile_title = f"تصنيف بيئة الشبكة: {profile}"
-            if not self._evidence_exists("workflow", profile_title):
-                detail = (
-                    f"نوع البيئة الذي حدده المستخدم: {profile}.\n"
-                    f"الجهاز: {snapshot.hostname}.\n"
-                    f"الواجهة الافتراضية: {snapshot.default_interface or 'غير معروفة'}.\n"
-                    f"البوابة: {snapshot.default_gateway or 'غير متاحة'}.\n"
-                    "هذا التصنيف وصفي ولا يثبت نوع مزود الخدمة أو ملكية الشبكة."
-                )
-                self.store.add_evidence(
-                    self.session_id,
-                    source="workflow",
-                    category="configuration",
-                    title=profile_title,
-                    detail=detail,
-                    confidence=0.8,
-                    payload={
-                        "network_type": profile,
-                        "provenance": "user-selected-plus-local-observation",
-                        "verification_status": "partly-user-classified",
-                        "interfaces": list(snapshot.interfaces),
-                        "default_gateway": snapshot.default_gateway,
-                        "default_interface": snapshot.default_interface,
-                        "dns_servers": list(snapshot.dns_servers),
-                        "warnings": list(snapshot.warnings),
-                    },
-                )
             interface_text = "، ".join(
                 f"{item['name']} ({item['state']})" for item in snapshot.interfaces
-            ) or "لم تُكتشف واجهات نشطة"
+            ) or "لا توجد واجهات في نتيجة الجمع"
+            self._add_evidence_once(
+                source="workflow",
+                category="configuration",
+                title=f"وصف بيئة الشبكة الذي أدخله المستخدم: {profile}",
+                detail=(
+                    f"الوصف الذي اختاره المستخدم: {profile} (مدخل بشري، وليس تصنيفاً آلياً).\n"
+                    f"الجهاز: {snapshot.hostname}.\n"
+                    f"الواجهات: {interface_text}.\n"
+                    f"الواجهة الافتراضية: {snapshot.default_interface or 'غير معروفة'}.\n"
+                    f"البوابة المرصودة: {snapshot.default_gateway or 'غير متاحة'}.\n"
+                    f"DNS: {'، '.join(snapshot.dns_servers) or 'غير متاح'}.\n"
+                    "لا يستنتج SF بوابة من نمط العنوان ولا يقرر أن الشبكة آمنة لمجرد أنها خاصة."
+                ),
+                confidence=1.0,
+                payload={
+                    "user_selected_label": profile,
+                    "provenance": "user-input-plus-local-observation",
+                    "verification_status": "user-label-separated-from-facts",
+                    "hostname": snapshot.hostname,
+                    "interfaces": list(snapshot.interfaces),
+                    "default_gateway": snapshot.default_gateway,
+                    "default_interface": snapshot.default_interface,
+                    "dns_servers": list(snapshot.dns_servers),
+                    "warnings": list(snapshot.warnings),
+                },
+            )
             self.session_summary.setText(
-                f"الجلسة الحالية: {session['name']} · {self.session_id}"
+                f"الجلسة: {session['name']} · {self.session_id}"
             )
             self.environment_summary.setText(
-                f"الجهاز: {snapshot.hostname}\n"
-                f"الواجهات: {interface_text}\n"
-                f"البوابة: {snapshot.default_gateway or 'غير متاحة'}\n"
-                f"DNS: {'، '.join(snapshot.dns_servers) or 'غير متاح'}\n"
-                f"العناوين المحلية: {len(snapshot.assets)} · "
-                f"منافذ الاستماع: {len(snapshot.services)}"
+                f"الجهاز: {snapshot.hostname}
+"
+                f"الواجهات: {interface_text}
+"
+                f"البوابة المرصودة: {snapshot.default_gateway or 'غير متاحة'}
+"
+                f"الواجهة المستخدمة للمسار الافتراضي: {snapshot.default_interface or 'غير معروفة'}
+"
+                f"DNS: {'، '.join(snapshot.dns_servers) or 'غير متاح'}
+"
+                f"العناوين المحلية: {len(snapshot.assets)} · مقابس الاستماع المحلية: {len(snapshot.services)}"
             )
             self.environment_status.setText(
-                "حُفظت لقطة البيئة المحلية."
-                + (" لم تتغير عن اللقطة السابقة." if result["duplicate"] else " أُضيفت إلى الجلسة.")
+                "حُفظت لقطة البيئة. "
+                + ("لم تتغير عن السابقة." if result["duplicate"] else "سُجلت كل قراءات الأوامر في دفتر التنفيذ.")
+                + ((" تحذيرات: " + " ".join(snapshot.warnings)) if snapshot.warnings else "")
             )
-            if snapshot.warnings:
-                self.environment_status.setText(
-                    self.environment_status.text() + " ملاحظات: " + " ".join(snapshot.warnings)
-                )
             self._refresh_all()
         except (OSError, RuntimeError, ValueError, StoreError) as exc:
-            QMessageBox.warning(self, "تعذر بدء التقييم", str(exc))
+            QMessageBox.warning(self, "تعذر جمع بيئة الشبكة", str(exc))
 
-    def _read_neighbor_cache(self) -> None:
-        if not self._require_session():
-            return
-        if not self.neighbor_authorization.isChecked():
-            QMessageBox.warning(
-                self, "تأكيد التفويض مطلوب",
-                "أكد أولاً أنك تملك الشبكة أو لديك تفويض صريح من مالكها.",
-            )
-            return
-        try:
-            snapshot = collect_neighbor_snapshot(self._recorded_local_command)
-            devices = [dict(item) for item in snapshot.devices]
-            self.neighbor_table.setRowCount(0)
-            if not devices:
-                self.neighbor_status.setText(
-                    "جدول الجوار لا يحتوي حالياً على أجهزة محلية قابلة للعرض. "
-                    + " ".join(snapshot.warnings)
-                )
-                return
-            encoded = json.dumps(
-                devices, ensure_ascii=False, sort_keys=True, separators=(",", ":")
-            ).encode("utf-8")
-            digest = hashlib.sha256(encoded).hexdigest()
-            result = self.store.import_inventory(
-                self.session_id,
-                source_name="جدول الجوار المحلي",
-                source_type="neighbor-readonly",
-                sha256=digest,
-                assets=devices,
-                services=[],
-                authorization_confirmed=True,
-            )
-            for device in devices:
-                row = self.neighbor_table.rowCount()
-                self.neighbor_table.insertRow(row)
-                values = (
-                    device["ip"], device.get("mac") or "غير متاح",
-                    "نشط حسب الذاكرة المحلية" if device["state"] == "up" else "حالة غير مؤكدة",
-                )
-                for col, value in enumerate(values):
-                    self.neighbor_table.setItem(row, col, QTableWidgetItem(str(value)))
-            self.neighbor_status.setText(
-                f"الأجهزة الموجودة في الذاكرة المحلية: {len(devices)}. "
-                + ("هذه اللقطة محفوظة مسبقاً." if result["duplicate"] else "تم حفظ المصدر والتفويض.")
-            )
-            self._refresh_neighbor_view()
-            self._refresh_services_view()
-        except (OSError, RuntimeError, ValueError, StoreError) as exc:
-            QMessageBox.warning(self, "تعذر قراءة جدول الأجهزة", str(exc))
+    # ---- Stage 2: scope and policy -------------------------------------
 
     def _load_scope_values(self) -> None:
         self.scope_values = []
         if not self.store or not self.session_id:
             return
-        try:
-            for item in self.store.list_evidence(self.session_id):
-                if item["source"] == "user-approved-scope":
-                    scope = (item.get("payload") or {}).get("scope")
-                    if isinstance(scope, str) and scope not in self.scope_values:
-                        self.scope_values.append(scope)
-        except (StoreError, OSError):
-            return
+        for item in self._session_evidence():
+            if item["source"] == "user-approved-scope":
+                value = (item.get("payload") or {}).get("scope")
+                if isinstance(value, str) and value not in self.scope_values:
+                    self.scope_values.append(value)
 
     def _add_scope_entry(self) -> None:
         if not self._require_session():
             return
-        if not self.neighbor_authorization.isChecked():
-            QMessageBox.warning(
-                self, "تأكيد التفويض مطلوب",
-                "انتقل إلى الخطوة الثانية وأكد صلاحية تقييم هذه الشبكة قبل اعتماد النطاق.",
-            )
+        if not self.authorization_checkbox.isChecked():
+            self.scope_status.setText("أكد التفويض قبل حفظ أي نطاق.")
             return
-        raw = self.scope_input.text().strip()
-        check = validate_scope_entry(raw)
+        check = validate_scope_entry(self.scope_input.text().strip())
         if not check.allowed or not check.normalized:
             self.scope_status.setText("رُفض النطاق: " + check.reason)
             return
-        requested_network = ipaddress.ip_network(check.normalized, strict=True)
-        existing_networks = [
-            ipaddress.ip_network(value, strict=True) for value in self.scope_values
-        ]
+        requested = ipaddress.ip_network(check.normalized, strict=True)
+        existing = [ipaddress.ip_network(value, strict=True) for value in self.scope_values]
         if any(
-            requested_network.version == existing.version
-            and requested_network.overlaps(existing)
-            for existing in existing_networks
+            requested.version == network.version and requested.overlaps(network)
+            for network in existing
         ):
             self.scope_status.setText("هذا النطاق يتداخل مع نطاق معتمد سابقاً.")
             return
-        total_addresses = sum(network.num_addresses for network in existing_networks)
-        if total_addresses + requested_network.num_addresses > MAX_SCOPE_ADDRESSES:
+        total = sum(network.num_addresses for network in existing)
+        if total + requested.num_addresses > MAX_SCOPE_ADDRESSES:
             self.scope_status.setText(
-                f"مجموع العناوين في النطاق يتجاوز الحد المسموح ({MAX_SCOPE_ADDRESSES})."
+                f"مجموع العناوين يتجاوز حد SF ({MAX_SCOPE_ADDRESSES})."
             )
             return
         try:
@@ -675,216 +738,521 @@ class MainWindow(QMainWindow):
                 self.session_id,
                 source="user-approved-scope",
                 category="asset",
-                title="نطاق التقييم المعتمد",
+                title=f"نطاق تقييم معتمد: {check.normalized}",
                 detail=(
-                    f"أضاف المستخدم النطاق {check.normalized} وأكد ملكيته أو وجود تفويض مكتوب. "
-                    "لم يُجر اتصال بهذا النطاق."
+                    f"أضاف المستخدم {check.normalized} وأكد ملكيته أو وجود تفويض صريح. "
+                    "تأكيد المستخدم مسجل للمراجعة ولا يمثل إثباتاً مستقلاً للملكية."
                 ),
                 confidence=1.0,
                 payload={
                     "scope": check.normalized,
                     "authorization_confirmed": True,
+                    "authorization_basis": "user-attestation",
                     "verification_status": "user-attested",
+                    "impact_profile": self.impact_profile.currentData(),
                 },
             )
             self.scope_values.append(check.normalized)
             self.scope_input.clear()
             self._refresh_scope_view()
-            self._refresh_services_view()
+            self._refresh_discovery_networks()
         except (ValueError, StoreError, OSError) as exc:
             QMessageBox.warning(self, "تعذر حفظ النطاق", str(exc))
-
-    def _add_selected_neighbor_to_scope(self) -> None:
-        row = self.neighbor_table.currentRow()
-        item = self.neighbor_table.item(row, 0) if row >= 0 else None
-        if item is None:
-            self.scope_status.setText("حدد جهازاً من جدول الخطوة الثانية أولاً.")
-            return
-        self.scope_input.setText(item.text())
-        self._add_scope_entry()
 
     def _refresh_scope_view(self) -> None:
         if not hasattr(self, "scope_table"):
             return
         self.scope_table.setRowCount(0)
         for value in self.scope_values:
-            row = self.scope_table.rowCount()
-            self.scope_table.insertRow(row)
             check = validate_scope_entry(value)
-            values = (
-                value,
-                "IP" if "/" not in value else "CIDR",
-                "صالح ضمن سياسة SF" if check.allowed else "مرفوض",
+            _cell(
+                self.scope_table,
+                self.scope_table.rowCount(),
+                (value, "CIDR" if "/" in value else "IP", "معتمد" if check.allowed else "مرفوض"),
             )
-            for col, item in enumerate(values):
-                self.scope_table.setItem(row, col, QTableWidgetItem(item))
-        self.scope_status.setText(
-            f"النطاقات المعتمدة في هذه الجلسة: {len(self.scope_values)}"
-        )
+        if hasattr(self, "scope_status"):
+            self.scope_status.setText(f"النطاقات المحفوظة: {len(self.scope_values)}")
 
-    def _refresh_services_view(self) -> None:
-        if not hasattr(self, "assets_table") or not self.store or not self.session_id:
+    # ---- Stage 3: discovery --------------------------------------------
+
+    def _refresh_discovery_networks(self) -> None:
+        if not hasattr(self, "discovery_network_combo"):
             return
-        self.assets_table.setRowCount(0)
-        self.services_table.setRowCount(0)
+        current = self.discovery_network_combo.currentData()
+        self.discovery_network_combo.clear()
+        for value in self.scope_values:
+            network = ipaddress.ip_network(value, strict=True)
+            if network.num_addresses == 1:
+                continue
+            self.discovery_network_combo.addItem(value, value)
+        if current:
+            index = self.discovery_network_combo.findData(current)
+            if index >= 0:
+                self.discovery_network_combo.setCurrentIndex(index)
+
+    def _read_neighbor_cache(self) -> None:
+        if not self._require_authorized_scope():
+            return
+        try:
+            snapshot = collect_neighbor_snapshot(self._recorded_local_command)
+            devices = [dict(item) for item in snapshot.devices]
+            self._add_evidence_once(
+                source="discovery",
+                category="asset",
+                title="قراءة ذاكرة ARP/NDP المحلية",
+                detail=(
+                    f"أعاد جدول الجوار المحلي {len(devices)} سجلاً وقت الجمع. "
+                    "هذه الذاكرة قد تكون ناقصة أو قديمة ولا تمثل جرداً كاملاً."
+                ),
+                confidence=0.8 if devices else 0.3,
+                payload={
+                    "method": "passive-neighbor-cache",
+                    "device_count": len(devices),
+                    "warnings": list(snapshot.warnings),
+                    "verification_status": "passive-observation",
+                },
+            )
+            self.neighbor_status.setText(
+                f"قراءة سلبية فقط: {len(devices)} سجلاً. لا تُرسل هذه الخطوة أي حزم اكتشاف."
+            )
+            self._refresh_discovery_view()
+        except (OSError, RuntimeError, ValueError, StoreError) as exc:
+            QMessageBox.warning(self, "تعذر قراءة ذاكرة الجوار", str(exc))
+
+    def _run_host_discovery(self) -> None:
+        if not self._require_authorized_scope():
+            return
+        network = self.discovery_network_combo.currentData()
+        if not network:
+            self.discovery_status.setText("أضف شبكة CIDR أكبر من عنوان واحد إلى النطاق.")
+            return
+        try:
+            result = self._executor().run_host_discovery(str(network))
+            if result.status != "success":
+                self.discovery_status.setText(
+                    f"{result.interpretation}
+{result.stderr}".strip()
+                )
+                self._refresh_execution_dependent_views()
+                return
+            parsed = parse_nmap_xml(
+                result.stdout.encode("utf-8"),
+                source_name=f"Nmap host discovery {network}",
+                scope=self._scope_policy(),
+            )
+            imported = self.store.import_inventory(
+                self.session_id,
+                source_name=f"Nmap host discovery {network}",
+                source_type="authorized-scan",
+                sha256=parsed.sha256,
+                assets=parsed.asset_dicts(),
+                services=parsed.service_dicts(),
+                skipped_host_count=parsed.skipped_host_count,
+                authorization_confirmed=True,
+            )
+            self._add_evidence_once(
+                source="discovery",
+                category="asset",
+                title=f"اكتشاف مضيفين داخل {network}",
+                detail=(
+                    f"اكتمل أمر اكتشاف المضيفين؛ أُعيد {len(parsed.assets)} عنواناً ضمن النطاق. "
+                    "عدم الاستجابة لا يثبت غياب جهاز، وقد تمنع السياسات الشبكية الاكتشاف."
+                ),
+                confidence=0.8 if parsed.assets else 0.3,
+                payload={
+                    "method": "bounded-nmap-host-discovery",
+                    "network": network,
+                    "asset_count": len(parsed.assets),
+                    "skipped_host_count": parsed.skipped_host_count,
+                    "warnings": list(parsed.warnings),
+                    "verification_status": "observed-with-bounded-method",
+                },
+            )
+            self.discovery_status.setText(
+                f"الأجهزة التي أعادت استجابة: {len(parsed.assets)}. "
+                + ("السجل مكرر." if imported["duplicate"] else "تم حفظ النتائج ومصدرها.")
+            )
+            self._refresh_all()
+        except (NmapImportError, OSError, RuntimeError, ValueError, StoreError) as exc:
+            self.discovery_status.setText(
+                f"اكتمل أو تعثر التنفيذ، لكن لم تُعتمد نتيجة الاكتشاف: {exc}"
+            )
+            self._refresh_execution_dependent_views()
+
+    def _refresh_discovery_view(self) -> None:
+        if not hasattr(self, "discovery_table") or not self.store or not self.session_id:
+            return
+        self.discovery_table.setRowCount(0)
+        networks = [ipaddress.ip_network(value, strict=True) for value in self.scope_values]
         try:
             assets = self.store.list_assets(self.session_id)
-            services = self.store.list_services(self.session_id)
-        except (StoreError, OSError) as exc:
-            self.inventory_status.setText(f"تعذر قراءة الأدلة: {exc}")
+        except (StoreError, OSError):
             return
-
-        scope_networks = [
-            ipaddress.ip_network(value, strict=True) for value in self.scope_values
-        ]
-        omitted_out_of_scope = 0
         for asset in assets:
             source_type = asset.get("source_type")
-            if source_type == "neighbor-readonly":
+            if source_type not in {"neighbor-readonly", "authorized-scan"}:
+                continue
+            try:
                 address = ipaddress.ip_address(asset["ip"])
-                if not any(
-                    address.version == network.version and address in network
-                    for network in scope_networks
-                ):
-                    omitted_out_of_scope += 1
-                    continue
-            row = self.assets_table.rowCount()
-            self.assets_table.insertRow(row)
-            source = {
-                "local-readonly": "الجهاز الحالي",
-                "neighbor-readonly": "ذاكرة الجوار المحلية",
-            }.get(source_type, asset.get("source_name") or "ملف محفوظ")
-            values = (
-                asset["ip"], asset.get("hostname") or "—",
-                asset.get("mac") or "—", asset.get("state") or "غير معروف", source,
+            except ValueError:
+                continue
+            if not any(
+                address.version == network.version and address in network
+                for network in networks
+            ):
+                continue
+            source = "Nmap" if source_type == "authorized-scan" else "ذاكرة الجوار"
+            _cell(
+                self.discovery_table,
+                self.discovery_table.rowCount(),
+                (
+                    asset.get("ip"), asset.get("hostname"), asset.get("mac"),
+                    asset.get("vendor"), asset.get("state"), source,
+                ),
             )
-            for col, value in enumerate(values):
-                self.assets_table.setItem(row, col, QTableWidgetItem(str(value)))
 
-        for service in services:
-            row = self.services_table.rowCount()
-            self.services_table.insertRow(row)
-            source_type = service.get("source_type")
-            source = "الجهاز الحالي" if source_type == "local-readonly" else (
-                "ملف محفوظ" if source_type == "file" else "مصدر محلي"
+    # ---- Stage 4: target selection -------------------------------------
+
+    def _load_selected_targets(self) -> None:
+        self.selected_targets = []
+        for item in self._session_evidence():
+            if item.get("source") == "selected-targets":
+                values = (item.get("payload") or {}).get("targets")
+                if isinstance(values, list):
+                    self.selected_targets = [
+                        value for value in values if isinstance(value, str)
+                    ]
+
+    def _refresh_targets_view(self) -> None:
+        if not hasattr(self, "targets_table") or not self.store or not self.session_id:
+            return
+        self.targets_table.setRowCount(0)
+        networks = [ipaddress.ip_network(value, strict=True) for value in self.scope_values]
+        try:
+            assets = self.store.list_assets(self.session_id)
+        except (StoreError, OSError):
+            return
+        for asset in assets:
+            if asset.get("source_type") == "local-readonly":
+                continue
+            try:
+                address = ipaddress.ip_address(asset["ip"])
+            except ValueError:
+                continue
+            if not any(address.version == net.version and address in net for net in networks):
+                continue
+            source = {
+                "neighbor-readonly": "ذاكرة الجوار (سلبي)",
+                "authorized-scan": "اكتشاف Nmap",
+                "file": "ملف نتائج محفوظ",
+            }.get(asset.get("source_type"), asset.get("source_name") or "غير معروف")
+            row = self.targets_table.rowCount()
+            _cell(
+                self.targets_table,
+                row,
+                (
+                    "مختار" if asset["ip"] in self.selected_targets else "",
+                    asset.get("ip"), asset.get("hostname"), asset.get("mac"),
+                    asset.get("vendor"), asset.get("state"), source,
+                ),
             )
-            values = (
-                service["protocol"].upper(), str(service["port"]),
-                service["state"], service.get("extra_info") or "غير متاح", source,
-            )
-            for col, value in enumerate(values):
-                self.services_table.setItem(row, col, QTableWidgetItem(str(value)))
-        self.local_services = [item for item in services if item.get("source_type") == "local-readonly"]
-        self.inventory_status.setText(
-            f"الأصول الظاهرة ضمن النطاق: {self.assets_table.rowCount()} · "
-            f"أجهزة الجوار المستبعدة خارج النطاق: {omitted_out_of_scope} · "
-            f"الخدمات المسجلة: {len(services)} · "
-            f"منافذ الاستماع المحلية على جهازك: {len(self.local_services)}"
+        for row in range(self.targets_table.rowCount()):
+            ip_item = self.targets_table.item(row, 1)
+            if ip_item and ip_item.text() in self.selected_targets:
+                self.targets_table.selectRow(row)
+        self.targets_status.setText(
+            f"الأصول المتاحة ضمن النطاق: {self.targets_table.rowCount()} · "
+            f"الأهداف المعتمدة: {len(self.selected_targets)}"
         )
 
-    def _run_risk_review(self) -> None:
-        if not self._require_session():
+    def _save_selected_targets(self) -> None:
+        if not self._require_authorized_scope():
+            return
+        targets = []
+        policy = self._scope_policy()
+        for row in sorted({index.row() for index in self.targets_table.selectionModel().selectedRows()}):
+            item = self.targets_table.item(row, 1)
+            if not item:
+                continue
+            target = item.text()
+            check = policy.authorize_target(target)
+            if check.allowed and CommandExecutor._is_active_private_unicast(target):
+                targets.append(target)
+        targets = sorted(set(targets), key=lambda value: (ipaddress.ip_address(value).version, int(ipaddress.ip_address(value))))
+        if not targets:
+            self.targets_status.setText("حدد هدفاً واحداً على الأقل من الأصول التي تقع داخل النطاق.")
+            return
+        self.store.add_evidence(
+            self.session_id,
+            source="selected-targets",
+            category="asset",
+            title=f"الأهداف المختارة ({len(targets)}) — {datetime.now().astimezone().isoformat(timespec='seconds')}",
+            detail=(
+                "اختار المستخدم الأهداف التالية من سجل الأصول المكتشفة، "
+                "ثم أعاد SF التحقق من أن كل عنوان يقع داخل النطاق وسياسة العناوين النشطة."
+            ),
+            confidence=1.0,
+            payload={
+                "targets": targets,
+                "scope": list(self.scope_values),
+                "verification_status": "user-selected-and-scope-validated",
+            },
+        )
+        self.selected_targets = targets
+        self._refresh_targets_view()
+        self._refresh_scan_controls()
+        self.targets_status.setText(f"تم اعتماد {len(targets)} هدفاً: {', '.join(targets)}")
+
+    # ---- Stage 5: services and ports -----------------------------------
+
+    def _refresh_scan_controls(self) -> None:
+        if not hasattr(self, "scan_target_combo"):
+            return
+        current = self.scan_target_combo.currentData()
+        self.scan_target_combo.clear()
+        for target in self.selected_targets:
+            self.scan_target_combo.addItem(target, target)
+        if current:
+            index = self.scan_target_combo.findData(current)
+            if index >= 0:
+                self.scan_target_combo.setCurrentIndex(index)
+
+    def _run_service_scan(self) -> None:
+        if not self._require_authorized_scope():
+            return
+        target = self.scan_target_combo.currentData()
+        if not target or target not in self.selected_targets:
+            self.scan_services_status.setText("اختر هدفاً معتمداً في المرحلة الرابعة.")
             return
         try:
-            self._refresh_services_view()
-            self.local_reviews = review_local_services(self.local_services)
-            self.risk_table.setRowCount(0)
-            for review in self.local_reviews:
-                row = self.risk_table.rowCount()
-                self.risk_table.insertRow(row)
-                values = (
-                    f"{review['port']}/{review['protocol']}",
-                    review["classification"], review["addresses"],
-                    review["detail"], review["action"],
-                )
-                for col, value in enumerate(values):
-                    self.risk_table.setItem(row, col, QTableWidgetItem(value))
-                if not self._evidence_exists("local-review", review["title"]):
-                    self.store.add_evidence(
-                        self.session_id,
-                        source="local-review",
-                        category="configuration",
-                        title=review["title"],
-                        detail=review["detail"],
-                        confidence=0.9,
-                        payload={
-                            "classification": review["classification"],
-                            "recommended_action": review["action"],
-                            "addresses": review["addresses"],
-                            "protocol": review["protocol"],
-                            "port": review["port"],
-                            "verification_status": "observed-locally",
-                        },
-                    )
-            if not self.local_reviews and not self._evidence_exists(
-                "local-review", "اكتمل تحليل الخدمات المحلية"
-            ):
-                self.store.add_evidence(
-                    self.session_id,
-                    source="local-review",
-                    category="configuration",
-                    title="اكتمل تحليل الخدمات المحلية",
-                    detail=(
-                        "لم يرصد النظام مقابس TCP/UDP محلية مستمعة في وقت الجمع. "
-                        "هذا لا يثبت خلو الجهاز من الثغرات أو الخدمات الأخرى."
-                    ),
-                    confidence=0.9,
-                    payload={"verification_status": "observed-locally", "service_count": 0},
-                )
-            self._refresh_risk_view()
-            self.risk_status.setText(
-                f"اكتملت مراجعة {len(self.local_reviews)} خدمة محلية. "
-                "النتائج إعدادات تستحق المراجعة وليست ثغرات مؤكدة."
+            result = self._executor().run_tcp_service_scan(
+                str(target), profile=str(self.scan_profile_combo.currentData())
             )
-        except (OSError, RuntimeError, ValueError, StoreError) as exc:
-            QMessageBox.warning(self, "تعذر تحليل الأدلة", str(exc))
+            if result.status != "success":
+                self.scan_services_status.setText(
+                    f"{result.interpretation}
+{result.stderr}".strip()
+                )
+                self._refresh_execution_dependent_views()
+                return
+            parsed = parse_nmap_xml(
+                result.stdout.encode("utf-8"),
+                source_name=f"Nmap TCP services {target}",
+                scope=self._scope_policy(),
+            )
+            imported = self.store.import_inventory(
+                self.session_id,
+                source_name=f"Nmap TCP services {target}",
+                source_type="authorized-scan",
+                sha256=parsed.sha256,
+                assets=parsed.asset_dicts(),
+                services=parsed.service_dicts(),
+                skipped_host_count=parsed.skipped_host_count,
+                authorization_confirmed=True,
+            )
+            self._add_evidence_once(
+                source="service-scan",
+                category="service",
+                title=f"نتيجة فحص خدمات TCP للهدف {target} ({self.scan_profile_combo.currentData()})",
+                detail=(
+                    f"سُجل XML الناتج من فحص TCP connect المحدود للهدف {target}. "
+                    f"عدد الخدمات التي أعادها الملف: {len(parsed.services)}. "
+                    "تغطية المنافذ محدودة بملف الفحص ولا تعني اكتمال كل المنافذ."
+                ),
+                confidence=0.9,
+                payload={
+                    "target": target,
+                    "method": "tcp-connect-light-service-identification",
+                    "profile": self.scan_profile_combo.currentData(),
+                    "top_ports": 20 if self.scan_profile_combo.currentData() == "quick" else 100,
+                    "service_count": len(parsed.services),
+                    "skipped_host_count": parsed.skipped_host_count,
+                    "verification_status": "observed-by-bounded-profile",
+                },
+            )
+            self.scan_services_status.setText(
+                f"خدمات في XML: {len(parsed.services)} · "
+                + ("النتيجة مكررة." if imported["duplicate"] else "تم حفظ المصدر والنتيجة.")
+            )
+            self._refresh_services_view()
+            self._refresh_verification_controls()
+        except (NmapImportError, OSError, RuntimeError, ValueError, StoreError) as exc:
+            self.scan_services_status.setText(
+                f"تعذر اعتماد نتيجة الفحص: {exc}. راجع سجل التنفيذ في التقرير."
+            )
+            self._refresh_execution_dependent_views()
 
-    def _save_remediation_plan(self) -> None:
+    def _refresh_services_view(self) -> None:
+        if not hasattr(self, "scan_services_table") or not self.store or not self.session_id:
+            return
+        self.scan_services_table.setRowCount(0)
+        try:
+            services = self.store.list_services(self.session_id)
+        except (StoreError, OSError):
+            return
+        for item in services:
+            if item.get("source_type") != "authorized-scan":
+                continue
+            if item["ip"] not in self.selected_targets:
+                continue
+            _cell(
+                self.scan_services_table,
+                self.scan_services_table.rowCount(),
+                (
+                    item["ip"], str(item["protocol"]).upper(), item["port"], item["state"],
+                    item.get("name"), item.get("product"), item.get("version"),
+                    item.get("source_name"),
+                ),
+            )
+
+    # ---- Stage 6: protocol verification --------------------------------
+
+    def _refresh_verification_controls(self) -> None:
+        if not hasattr(self, "verify_service_combo") or not self.store or not self.session_id:
+            return
+        current = self.verify_service_combo.currentData()
+        self.verify_service_combo.clear()
+        try:
+            services = self.store.list_services(self.session_id)
+        except (StoreError, OSError):
+            return
+        for service in services:
+            if (
+                service.get("source_type") == "authorized-scan"
+                and service.get("protocol") == "tcp"
+                and service.get("state") == "open"
+                and service.get("ip") in self.selected_targets
+            ):
+                data = (service["ip"], int(service["port"]))
+                self.verify_service_combo.addItem(
+                    f"{service['ip']} · TCP/{service['port']} · {service.get('name') or 'خدمة غير محددة'}",
+                    data,
+                )
+        if current:
+            index = self.verify_service_combo.findData(current)
+            if index >= 0:
+                self.verify_service_combo.setCurrentIndex(index)
+
+    def _run_http_verification(self) -> None:
+        if not self._require_authorized_scope():
+            return
+        selected = self.verify_service_combo.currentData()
+        if not selected:
+            self.verification_status.setText("لا توجد خدمة TCP مفتوحة مرصودة ومختارة للتحقق.")
+            return
+        target, port = selected
+        try:
+            result = self._executor().run_http_head_check(
+                str(target), int(port), scheme=str(self.verify_scheme_combo.currentData())
+            )
+            self._refresh_verification_view()
+            self.verification_status.setText(
+                f"{result.status}: {result.interpretation}
+"
+                f"الخطوة التالية: {result.next_step}"
+            )
+        except (OSError, RuntimeError, ValueError, PermissionError, StoreError) as exc:
+            self.verification_status.setText(f"رفض أو تعذر التحقق: {exc}")
+        self._refresh_execution_dependent_views()
+
+    def _refresh_verification_view(self) -> None:
+        if not hasattr(self, "verification_table") or not self.store or not self.session_id:
+            return
+        self.verification_table.setRowCount(0)
+        for run in self.store.list_command_runs(self.session_id):
+            if run["check_id"] not in {"service.http-head", "service.https-head"}:
+                continue
+            _cell(
+                self.verification_table,
+                self.verification_table.rowCount(),
+                (
+                    run.get("target"), run.get("check_id"),
+                    run.get("return_code"), run.get("interpretation"),
+                    run.get("next_step"),
+                ),
+            )
+
+    # ---- Stage 7: evidence interpretation and remediation --------------
+
+    def _analyze_session_evidence(self) -> None:
         if not self._require_session():
             return
-        self._refresh_services_view()
-        reviews = review_local_services(self.local_services)
         self.remediation_table.setRowCount(0)
-        try:
-            if not reviews:
-                title = "خطة المعالجة: لا توجد خدمات محلية مرصودة"
-                detail = (
-                    "لم ينتج تحليل الخدمات المحلية عناصر معالجة. "
-                    "يجب عدم تفسير ذلك على أنه إثبات لخلو الجهاز من المخاطر."
-                )
-                if not self._evidence_exists("remediation-plan", title):
-                    self.store.add_evidence(
-                        self.session_id, source="remediation-plan", category="note",
-                        title=title, detail=detail, confidence=0.9,
-                        payload={"status": "reviewed-no-items"},
-                    )
-                self._refresh_remediation_view()
-                self.remediation_status.setText("اكتملت مراجعة المعالجة؛ لا توجد عناصر مستخلصة من الخدمات المرصودة.")
-                return
+        observations: list[dict[str, str]] = []
+        for run in self.store.list_command_runs(self.session_id):
+            if run.get("check_id") not in {"service.http-head", "service.https-head"}:
+                continue
+            if run.get("status") != "success":
+                observations.append({
+                    "asset": run.get("target") or "غير محدد",
+                    "observation": f"فشل التحقق البروتوكولي ({run.get('status')})",
+                    "meaning": run.get("interpretation") or "نتيجة غير مكتملة.",
+                    "action": run.get("next_step") or "راجع stderr والمهلة ثم أعد التحقق بعد فحص الإعداد.",
+                    "verify": "أعد نفس اختبار HEAD بعد معالجة سبب الفشل، وتأكد من ظهور استجابة قابلة للتفسير.",
+                })
+                continue
 
-            for review in reviews:
-                title = "خطة المعالجة: " + review["title"]
-                detail = review["detail"] + "\nالإجراء المقترح: " + review["action"]
-                row = self.remediation_table.rowCount()
-                self.remediation_table.insertRow(row)
-                for col, value in enumerate((review["title"], review["detail"], review["action"])):
-                    self.remediation_table.setItem(row, col, QTableWidgetItem(value))
-                if not self._evidence_exists("remediation-plan", title):
-                    self.store.add_evidence(
-                        self.session_id, source="remediation-plan", category="note",
-                        title=title, detail=detail, confidence=0.9,
-                        payload={
-                            "status": "planned",
-                            "classification": review["classification"],
-                            "recommended_action": review["action"],
-                            "port": review["port"],
-                            "protocol": review["protocol"],
-                        },
-                    )
-            self._refresh_remediation_view()
-            self.remediation_status.setText(f"تم حفظ {len(reviews)} بنداً في خطة المعالجة.")
-        except (OSError, ValueError, StoreError) as exc:
-            QMessageBox.warning(self, "تعذر حفظ خطة المعالجة", str(exc))
+            output = str(run.get("stdout") or "")
+            headers = {}
+            for line in output.splitlines():
+                if ":" in line and not line.startswith("SF_"):
+                    name, value = line.split(":", 1)
+                    if name and all(ch.isalnum() or ch == "-" for ch in name):
+                        headers[name.strip().lower()] = value.strip()
+            scheme = "https" if run["check_id"] == "service.https-head" else "http"
+            server = headers.get("server")
+            status_marker = next(
+                (line.partition(":")[2].strip() for line in output.splitlines()
+                 if line.startswith("SF_HTTP_STATUS:")),
+                "غير معروف",
+            )
+            observations.append({
+                "asset": run.get("target") or "غير محدد",
+                "observation": f"استجابة {scheme.upper()} برمز {status_marker}",
+                "meaning": (
+                    "قراءة ترويسات فقط؛ رمز HTTP والترويسات لا تثبت وحدها وجود ثغرة."
+                    + (f" الخادم أعلن عن Server: {server}." if server else " لم تظهر ترويسة Server.")
+                ),
+                "action": (
+                    "طابق الترويسات مع متطلبات التطبيق وخط أساس المؤسسة. لا تعتبر غياب ترويسة واحدة "
+                    "ثغرة مؤكدة ولا تكشف إصداراً حساساً دون تقدير أثره."
+                ),
+                "verify": (
+                    "بعد أي تعديل معتمد، أعد طلب HEAD وتحقق من وجود الترويسة المطلوبة "
+                    "ومن أن التطبيق ما زال يعمل كما ينبغي."
+                ),
+            })
+        if not observations:
+            self.remediation_status.setText(
+                "لا توجد نتائج تحقق بروتوكولي في الجلسة بعد. نفّذ تحققاً على خدمة مفتوحة أولاً."
+            )
+            return
+
+        for item in observations:
+            _cell(
+                self.remediation_table,
+                self.remediation_table.rowCount(),
+                (item["asset"], item["observation"], item["meaning"], item["action"], item["verify"]),
+            )
+            title = f"ملاحظة تحقق: {item['asset']} — {item['observation']}"
+            self._add_evidence_once(
+                source="verification-review",
+                category="note",
+                title=title,
+                detail=item["meaning"],
+                confidence=0.8,
+                payload={
+                    "recommended_action": item["action"],
+                    "post_remediation_verification": item["verify"],
+                    "verification_status": "observation-not-confirmed-vulnerability",
+                },
+            )
+        self.remediation_status.setText(
+            f"تم تفسير {len(observations)} نتيجة بروتوكولية كملاحظات مرتبطة بالأدلة. "
+            "لم تُنشأ CVE أو درجة خطورة بلا مطابقة موثوقة."
+        )
+
+    # ---- Stage 8: report and quality -----------------------------------
 
     def _generate_report(self) -> None:
         if not self._require_session():
@@ -892,158 +1260,142 @@ class MainWindow(QMainWindow):
         try:
             path = generate_session_report(self.store, self.session_id)
             self.report_path = str(path)
-            self.report_status.setText("تم إنشاء التقرير أو تحديث التقرير الموجود للجلسة نفسها.")
+            self.report_status.setText("تم إنشاء التقرير أو تحديث ملف الجلسة نفسه.")
             self.report_path_label.setText(f"المسار: {path}")
         except (ReportError, OSError, StoreError) as exc:
             QMessageBox.warning(self, "تعذر إنشاء التقرير", str(exc))
 
     def _run_quality_review(self) -> None:
         self.quality_table.setRowCount(0)
-        checks: list[tuple[str, bool, str]] = []
         session = self._active_session()
-        checks.append(("جلسة التقييم", bool(session and session["status"] == "open"),
-                       "الجلسة موجودة ومفتوحة." if session and session["status"] == "open" else "ابدأ جلسة من الخطوة الأولى."))
-        evidence = []
-        assets = []
-        services = []
-        imports = []
-        if self.store and self.session_id:
-            try:
-                evidence = self.store.list_evidence(self.session_id)
-                assets = self.store.list_assets(self.session_id)
-                services = self.store.list_services(self.session_id)
-                imports = self.store.list_imports(self.session_id)
-            except (StoreError, OSError):
-                pass
-        checks.append(("لقطة بيئة الجهاز", any(x.get("source_type") == "local-readonly" for x in imports),
-                       "مصدر محلي محفوظ." if any(x.get("source_type") == "local-readonly" for x in imports) else "لم تُجمع بيئة الجهاز بعد."))
-        checks.append(("النطاق المصرح", bool(self.scope_values),
-                       f"عدد النطاقات المعتمدة: {len(self.scope_values)}." if self.scope_values else "لم يُحدد نطاق؛ لا تُنسب النتائج لأي جهاز آخر."))
-        checks.append(("مصادر الأجهزة", bool(assets),
-                       f"عدد الأصول المسجلة: {len(assets)}." if assets else "لا توجد أصول مسجلة."))
-        reviews_done = any(x["source"] == "local-review" for x in evidence)
-        checks.append(("مراجعة الإعدادات", reviews_done,
-                       "تم توثيق نتيجة المراجعة." if reviews_done else "لم تُنفذ مراجعة الخطوة الخامسة."))
-        plan_done = any(x["source"] == "remediation-plan" for x in evidence)
-        checks.append(("خطة المعالجة", plan_done,
-                       "تم حفظ نتيجة مراجعة المعالجة." if plan_done else "لم تحفظ خطة المعالجة بعد."))
-
+        evidence = self._session_evidence()
+        assets = self.store.list_assets(self.session_id) if self.store and self.session_id else []
+        services = self.store.list_services(self.session_id) if self.store and self.session_id else []
+        imports = self.store.list_imports(self.session_id) if self.store and self.session_id else []
+        runs = self.store.list_command_runs(self.session_id) if self.store and self.session_id else []
+        checks: list[tuple[str, bool, str]] = []
+        checks.append((
+            "جلسة مفتوحة",
+            bool(session and session["status"] == "open"),
+            "الجلسة موجودة ومفتوحة." if session and session["status"] == "open" else "لا توجد جلسة مفتوحة.",
+        ))
+        checks.append((
+            "لقطة بيئة الشبكة",
+            any(item.get("source_type") == "local-readonly" for item in imports),
+            "تم جمع بيانات الجهاز." if any(item.get("source_type") == "local-readonly" for item in imports) else "اجمع معلومات البيئة في المرحلة الأولى.",
+        ))
+        checks.append((
+            "النطاق والتفويض",
+            bool(self.scope_values and self.authorization_checkbox.isChecked()),
+            "يوجد نطاق وتأكيد تفويض في الواجهة." if self.scope_values and self.authorization_checkbox.isChecked() else "أضف نطاقاً وأكد التفويض في المرحلة الثانية.",
+        ))
+        checks.append((
+            "مصادر اكتشاف الأصول",
+            any(item.get("source_type") in {"neighbor-readonly", "authorized-scan"} for item in imports),
+            f"الأصول المسجلة: {len([a for a in assets if a.get('source_type') in {'neighbor-readonly','authorized-scan'}])}." if assets else "لم تُجمع أصول بعد؛ قد تكون ذاكرة الجوار فارغة.",
+        ))
+        checks.append((
+            "اختيار الأهداف",
+            any(item.get("source") == "selected-targets" for item in evidence),
+            f"الأهداف المختارة: {len(self.selected_targets)}." if self.selected_targets else "لم تعتمد أهدافاً بعد.",
+        ))
+        checks.append((
+            "فحص الخدمات",
+            any(run.get("phase_id") == "p5" for run in runs),
+            f"سجلات فحص الخدمات: {sum(1 for run in runs if run.get('phase_id') == 'p5')}." if any(run.get("phase_id") == "p5" for run in runs) else "لم ينفذ فحص خدمات بعد.",
+        ))
+        checks.append((
+            "التحقق البروتوكولي",
+            any(run.get("phase_id") == "p6" for run in runs),
+            f"عمليات تحقق: {sum(1 for run in runs if run.get('phase_id') == 'p6')}." if any(run.get("phase_id") == "p6" for run in runs) else "لم ينفذ تحقق بروتوكولي بعد.",
+        ))
+        unfinished = [run for run in runs if run.get("status") == "running"]
+        checks.append((
+            "اكتمال دفتر التنفيذ",
+            not unfinished,
+            "كل الأوامر لها حالة نهائية." if not unfinished else f"توجد {len(unfinished)} سجلات لم تُنهَ؛ افحصها ولا تعتبرها نجاحاً.",
+        ))
         report_ok = False
-        report_detail = "أنشئ التقرير في الخطوة السابعة."
+        report_detail = "أنشئ التقرير أولاً."
         try:
-            if self.session_id:
-                from sf_desktop import environment
-                report = environment.PROJECT_ROOT / "reports" / "output" / f"SF-{self.session_id}.html"
-                if report.is_file() and not report.is_symlink():
-                    html_text = report.read_text(encoding="utf-8")
-                    report_ok = (
-                        self.session_id in html_text
-                        and "default-src 'none'" in html_text
-                        and "تقرير جلسة التقييم" in html_text
-                    )
-                    report_detail = "التقرير موجود واجتاز فحوص المحتوى الأساسية." if report_ok else "التقرير موجود لكنه يحتاج إلى إعادة توليد أو مراجعة."
+            from sf_desktop import environment
+            report = environment.PROJECT_ROOT / "reports" / "output" / f"SF-{self.session_id}.html"
+            if report.is_file() and not report.is_symlink():
+                html_text = report.read_text(encoding="utf-8")
+                report_ok = (
+                    self.session_id in html_text
+                    and "default-src 'none'" in html_text
+                    and "سجل تنفيذ الفحوص والأوامر" in html_text
+                )
+                report_detail = "التقرير موجود ويحتوي سجل التنفيذ وسياسة CSP." if report_ok else "التقرير موجود لكنه يحتاج إلى تحديث أو مراجعة."
         except OSError as exc:
             report_detail = f"تعذر قراءة التقرير: {exc}"
         checks.append(("سلامة تقرير HTML", report_ok, report_detail))
 
         for name, passed, detail in checks:
-            row = self.quality_table.rowCount()
-            self.quality_table.insertRow(row)
-            values = (name, "مكتمل" if passed else "يحتاج إجراء", detail)
-            for col, value in enumerate(values):
-                self.quality_table.setItem(row, col, QTableWidgetItem(value))
-        passed_count = sum(1 for _name, passed, _detail in checks if passed)
+            status = "مكتمل" if passed else "يحتاج إجراء"
+            _cell(self.quality_table, self.quality_table.rowCount(), (name, status, detail))
+        passed = sum(1 for _name, ok, _detail in checks if ok)
         self.quality_summary.setText(
-            f"اكتملت {passed_count} من {len(checks)} فحوص الجودة. "
-            "أي بند ناقص يظهر بوضوح ولا يتحول تلقائياً إلى نتيجة أمنية."
+            f"اجتاز التقييم {passed} من {len(checks)} فحوص جودة. "
+            "البنود غير المكتملة لا تتحول إلى نتائج أمنية."
         )
 
-    def _session_evidence(self) -> list[dict]:
-        if not self.store or not self.session_id:
-            return []
-        try:
-            return self.store.list_evidence(self.session_id)
-        except (StoreError, OSError):
-            return []
+    # ---- Restore and navigation ----------------------------------------
 
     def _refresh_all(self) -> None:
         self._load_scope_values()
+        self._load_selected_targets()
         self._refresh_scope_view()
-        self._refresh_neighbor_view()
+        self._refresh_discovery_networks()
+        self._refresh_discovery_view()
+        self._refresh_targets_view()
+        self._refresh_scan_controls()
         self._refresh_services_view()
-        self._refresh_environment_view()
-        self._refresh_risk_view()
+        self._refresh_verification_controls()
+        self._refresh_verification_view()
         self._refresh_remediation_view()
         self._refresh_report_view()
-        if self.session_id:
+        if self.session_id and hasattr(self, "session_summary"):
             self.session_summary.setText(f"الجلسة الحالية: {self.session_id}")
 
     def _refresh_environment_view(self) -> None:
-        if not hasattr(self, "environment_summary"):
+        if not self.store or not self.session_id:
             return
         records = [
             item for item in self._session_evidence()
             if item.get("source") == "workflow"
-            and str(item.get("title", "")).startswith("تصنيف بيئة الشبكة:")
+            and str(item.get("title", "")).startswith("وصف بيئة الشبكة الذي أدخله المستخدم")
         ]
         if records:
-            latest = records[-1]
-            self.environment_summary.setText(latest["detail"])
-            self.environment_status.setText("تم استعادة ملخص بيئة الشبكة من الجلسة المحفوظة.")
-        elif not self.session_id:
-            self.environment_summary.setText("بعد بدء التقييم ستظهر هنا معلومات الاتصال التي قرأها SF من جهازك.")
-
-    def _refresh_risk_view(self) -> None:
-        if not hasattr(self, "risk_table"):
-            return
-        self.risk_table.setRowCount(0)
-        records = [
-            item for item in self._session_evidence()
-            if item.get("source") == "local-review"
-        ]
-        for record in records:
-            payload = record.get("payload") or {}
-            if payload.get("service_count") == 0:
-                self.risk_status.setText("اكتملت المراجعة؛ لم تُرصد خدمات محلية مستمعة وقت الجمع.")
-                continue
-            row = self.risk_table.rowCount()
-            self.risk_table.insertRow(row)
-            values = (
-                f"{payload.get('port', '—')}/{payload.get('protocol', '—')}",
-                payload.get("classification", "مراجعة"),
-                payload.get("addresses", "غير متاح"),
-                record.get("detail", ""),
-                payload.get("recommended_action", ""),
-            )
-            for col, value in enumerate(values):
-                self.risk_table.setItem(row, col, QTableWidgetItem(str(value)))
+            self.environment_summary.setText(records[-1]["detail"])
+            self.environment_status.setText("تم استعادة معلومات البيئة من الجلسة المحفوظة.")
 
     def _refresh_remediation_view(self) -> None:
         if not hasattr(self, "remediation_table"):
             return
         self.remediation_table.setRowCount(0)
-        records = [
-            item for item in self._session_evidence()
-            if item.get("source") == "remediation-plan"
-        ]
-        for record in records:
-            payload = record.get("payload") or {}
-            if payload.get("status") == "reviewed-no-items":
-                self.remediation_status.setText("اكتملت مراجعة المعالجة؛ لا توجد عناصر مستخلصة من الخدمات المرصودة.")
+        for item in self._session_evidence():
+            if item.get("source") != "verification-review":
                 continue
-            row = self.remediation_table.rowCount()
-            self.remediation_table.insertRow(row)
-            detail = record.get("detail", "")
-            action = detail.split("الإجراء المقترح: ", 1)[-1] if "الإجراء المقترح: " in detail else detail
-            values = (record.get("title", ""), detail, action)
-            for col, value in enumerate(values):
-                self.remediation_table.setItem(row, col, QTableWidgetItem(str(value)))
+            payload = item.get("payload") or {}
+            _cell(
+                self.remediation_table,
+                self.remediation_table.rowCount(),
+                (
+                    "ملاحظة تحقق",
+                    item.get("title"),
+                    item.get("detail"),
+                    payload.get("recommended_action"),
+                    payload.get("post_remediation_verification"),
+                ),
+            )
 
     def _refresh_report_view(self) -> None:
         if not hasattr(self, "report_status"):
             return
         if not self.session_id:
-            self.report_status.setText("لم يبدأ تقييم بعد.")
+            self.report_status.setText("لم تبدأ جلسة بعد.")
             self.report_path_label.clear()
             return
         from sf_desktop import environment
@@ -1053,33 +1405,9 @@ class MainWindow(QMainWindow):
             self.report_status.setText("يوجد تقرير محفوظ لهذه الجلسة؛ سيُحدّث في المكان نفسه.")
             self.report_path_label.setText(f"المسار: {report}")
 
-    def _refresh_neighbor_view(self) -> None:
-        if not hasattr(self, "neighbor_table"):
-            return
-        self.neighbor_table.setRowCount(0)
-        if not self.store or not self.session_id:
-            return
-        try:
-            devices = [
-                item for item in self.store.list_assets(self.session_id)
-                if item.get("source_type") == "neighbor-readonly"
-            ]
-        except (StoreError, OSError):
-            return
-        for device in devices:
-            row = self.neighbor_table.rowCount()
-            self.neighbor_table.insertRow(row)
-            values = (
-                device["ip"],
-                device.get("mac") or "غير متاح",
-                "نشط حسب الذاكرة المحلية" if device.get("state") == "up" else "حالة غير مؤكدة",
-            )
-            for col, value in enumerate(values):
-                self.neighbor_table.setItem(row, col, QTableWidgetItem(str(value)))
-        if devices:
-            self.neighbor_status.setText(
-                f"الأجهزة المحفوظة من الذاكرة المحلية في هذه الجلسة: {len(devices)}."
-            )
+    def _refresh_execution_dependent_views(self) -> None:
+        self._refresh_verification_view()
+        self._refresh_report_view()
 
     def _go_step(self, index: int) -> None:
         if not 0 <= index < len(STEPS):
