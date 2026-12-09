@@ -16,6 +16,7 @@ import shlex
 import shutil
 import subprocess
 import time
+import xml.etree.ElementTree as ET
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any, Callable, Sequence
@@ -154,6 +155,159 @@ def _default_process_runner(
         },
         close_fds=True,
     )
+
+
+def _interpret_success(check_id: str, output: str) -> str:
+    """Summarise a successful tool response without turning it into a risk verdict."""
+    try:
+        if check_id == "network.interfaces":
+            rows = json.loads(output)
+            if not isinstance(rows, list):
+                return "خرج ip address ليس قائمة JSON؛ يلزم مراجعة الخرج الخام."
+            names = []
+            addresses = []
+            for row in rows:
+                if not isinstance(row, dict):
+                    continue
+                name = str(row.get("ifname") or "واجهة غير مسماة")
+                state = str(row.get("operstate") or "UNKNOWN")
+                names.append(f"{name} ({state})")
+                for item in row.get("addr_info", [])[:64]:
+                    if isinstance(item, dict) and item.get("local"):
+                        addresses.append(str(item["local"]))
+            return (
+                f"قرأ النظام {len(names)} واجهة: {'، '.join(names) or 'لا توجد واجهات في الخرج'}. "
+                f"العناوين التي أعادها النظام: {'، '.join(addresses) or 'لم تُعد عناوين'}. "
+                "حالة الواجهة وحدها لا تثبت أن المضيف قابل للوصول."
+            )
+        if check_id == "network.routes":
+            rows = json.loads(output)
+            if not isinstance(rows, list):
+                return "خرج جدول المسارات ليس قائمة JSON."
+            defaults = [
+                row for row in rows
+                if isinstance(row, dict) and row.get("dst", "default") == "default"
+            ]
+            if defaults:
+                values = [
+                    f"gateway={row.get('gateway') or 'غير محددة'}, interface={row.get('dev') or 'غير محددة'}"
+                    for row in defaults
+                ]
+                return (
+                    f"قرأ النظام {len(rows)} مساراً، منها مسار افتراضي: {'؛ '.join(values)}. "
+                    "هذه بيانات التوجيه المحلي المرصودة وليست استنتاجاً من عنوان IP."
+                )
+            return (
+                f"قرأ النظام {len(rows)} مساراً ولم يعرض مساراً افتراضياً. "
+                "قد يكون الجهاز معزولاً أو يستخدم جدول توجيه آخر؛ لا تفترض بوابة."
+            )
+        if check_id == "network.neighbors":
+            rows = json.loads(output)
+            if not isinstance(rows, list):
+                return "خرج جدول الجوار ليس قائمة JSON."
+            states: dict[str, int] = {}
+            for row in rows:
+                if isinstance(row, dict):
+                    state = row.get("state", "unknown")
+                    states[str(state)] = states.get(str(state), 0) + 1
+            if not rows:
+                return (
+                    "جدول الجوار المحلي فارغ وقت القراءة. هذه نتيجة غير حاسمة؛ "
+                    "قد توجد أجهزة لم يتواصل معها هذا الجهاز مؤخراً."
+                )
+            summary = "، ".join(f"{key}: {value}" for key, value in sorted(states.items()))
+            return (
+                f"قرأ النظام {len(rows)} سجلاً في ذاكرة ARP/NDP. توزيع الحالات: {summary}. "
+                "السجلات قد تكون قديمة ولا تمثل جرداً كاملاً للشبكة."
+            )
+        if check_id == "network.listeners":
+            rows = output.splitlines()
+            tcp = sum(1 for line in rows if line.lstrip().lower().startswith("tcp"))
+            udp = sum(1 for line in rows if line.lstrip().lower().startswith("udp"))
+            if not rows:
+                return (
+                    "لم يُعد ss مقابس استماع مطابقة وقت الجمع. "
+                    "هذا لا يثبت خلو الجهاز من الخدمات أو المنافذ الأخرى."
+                )
+            return (
+                f"قرأ ss {len(rows)} سطراً: {tcp} TCP و{udp} UDP. "
+                "هذه مقابس محلية على جهاز التقييم، وليست منافذ أجهزة الشبكة الأخرى."
+            )
+        if check_id == "discovery.nmap-ping" or check_id.startswith("services.nmap-"):
+            root = ET.fromstring(output)
+            if root.tag != "nmaprun":
+                return "اكتمل Nmap لكن جذر XML غير معروف؛ لا تُعتمد النتائج قبل مراجعة الخرج."
+            hosts = root.findall("./host")
+            up_hosts = [
+                item for item in hosts
+                if (item.find("./status") is not None)
+                and item.find("./status").get("state") == "up"
+            ]
+            if check_id == "discovery.nmap-ping":
+                addresses = []
+                for host in up_hosts:
+                    for node in host.findall("./address"):
+                        if node.get("addrtype") in {"ipv4", "ipv6"}:
+                            addresses.append(node.get("addr", ""))
+                return (
+                    f"اكتمل اكتشاف Nmap وأعاد {len(up_hosts)} مضيفاً بحالة up "
+                    f"من {len(hosts)} سجل مضيف. العناوين المرصودة: "
+                    f"{'، '.join(addresses) or 'غير متاحة'}. "
+                    "عدم الاستجابة لا يثبت غياب الجهاز."
+                )
+            open_ports = []
+            for host in up_hosts:
+                address = next(
+                    (node.get("addr") for node in host.findall("./address")
+                     if node.get("addrtype") in {"ipv4", "ipv6"}),
+                    "هدف غير محدد",
+                )
+                for port_node in host.findall("./ports/port"):
+                    state_node = port_node.find("./state")
+                    if state_node is None or state_node.get("state") != "open":
+                        continue
+                    service_node = port_node.find("./service")
+                    service = service_node.get("name", "unknown") if service_node is not None else "unknown"
+                    product = service_node.get("product", "") if service_node is not None else ""
+                    version = service_node.get("version", "") if service_node is not None else ""
+                    open_ports.append(
+                        f"{address}:{port_node.get('portid')}/{port_node.get('protocol')} "
+                        f"{service} {product} {version}".strip()
+                    )
+            return (
+                f"أعاد Nmap {len(up_hosts)} مضيفين بحالة up ووجد {len(open_ports)} "
+                f"منفذاً مفتوحاً ضمن ملف المنافذ المحدد. "
+                f"الخدمات المرصودة: {'؛ '.join(open_ports) or 'لم تظهر منافذ مفتوحة في هذا الملف'}. "
+                "النتيجة محدودة بالمنافذ والطريقة والوقت المسجل في هذا الفحص."
+            )
+        if check_id in {"service.http-head", "service.https-head"}:
+            match = re.search(r"SF_HTTP_STATUS:(\\d{3})", output)
+            remote = re.search(r"SF_REMOTE_IP:([^\\s]+)", output)
+            if not match:
+                return (
+                    "أكمل curl الأمر دون استخراج رمز HTTP. راجع stdout وstderr لمعرفة "
+                    "ما إذا كان الخادم قد أعاد استجابة قابلة للتفسير."
+                )
+            status = int(match.group(1))
+            explanation = (
+                "استجابة ناجحة على مستوى HTTP."
+                if 200 <= status < 300 else
+                "استجابة تحويل؛ لم يتبع SF التحويل."
+                if 300 <= status < 400 else
+                "استجابة تتطلب تفسير سياسة الوصول أو المورد؛ لا تثبت ثغرة."
+                if 400 <= status < 500 else
+                "الخادم أعاد خطأ من فئة 5xx؛ يلزم فهم سياق التطبيق."
+                if 500 <= status < 600 else
+                "لم يُعد الخادم رمز HTTP تقليدياً قابلاً للتصنيف."
+            )
+            return (
+                f"رمز HTTP: {status}. {explanation} "
+                f"عنوان الطرف البعيد: {remote.group(1) if remote else 'غير متاح'}. "
+                "تم طلب الترويسات فقط ولم يُحمّل جسم الصفحة."
+            )
+    except (ValueError, TypeError, ET.ParseError, json.JSONDecodeError) as exc:
+        return f"نجح الأمر تقنياً لكن تعذر تفسير خرج الفحص آلياً: {exc}. راجع الخرج الخام."
+    return "اكتمل الأمر تقنياً؛ راجع الخرج الخام وتفسيره ضمن سياق الأصل والخدمة."
 
 
 class CommandExecutor:
@@ -484,7 +638,8 @@ class CommandExecutor:
         if status == "success":
             interpretation = (
                 "اكتمل تنفيذ الأمر بنجاح على مستوى العملية (exit code 0). "
-                "هذا لا يعني أن الشبكة أو الهدف آمن؛ يجب تفسير بيانات الخرج."
+                + _interpret_success(check_id, redacted_stdout)
+                + " نجاح الأمر لا يعني أن الهدف آمن أو أن الاختبار غطى كل الحالات."
             )
             next_step = success_next
         elif status == "timeout":
