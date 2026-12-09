@@ -31,7 +31,6 @@ from PySide6.QtWidgets import (
 )
 
 from sf_desktop.advisor import review_local_services
-from sf_desktop.environment import PROJECT_ROOT
 from sf_desktop.local_audit import collect_local_snapshot, collect_neighbor_snapshot
 from sf_desktop.reporting import ReportError, generate_session_report
 from sf_desktop.scope_guard import MAX_SCOPE_ADDRESSES, validate_scope_entry
