@@ -411,7 +411,7 @@ class SFStore:
         source_type: str = "file",
     ) -> dict[str, Any]:
         """Store previously collected inventory with explicit provenance."""
-        if source_type not in {"file", "local-readonly", "neighbor-readonly"}:
+        if source_type not in {"file", "local-readonly", "neighbor-readonly", "authorized-scan"}:
             raise ValueError("نوع مصدر البيانات غير مدعوم")
         if source_type in {"file", "neighbor-readonly", "authorized-scan"} and authorization_confirmed is not True:
             raise ValueError(
