@@ -239,18 +239,20 @@ def parse_local_listeners(raw: str, asset_ip: str) -> list[dict[str, Any]]:
         if not 1 <= port <= 65535:
             continue
         key = (protocol, port)
-        if key in seen:
-            continue
-        seen.add(key)
+        bindings.setdefault(key, set()).add(host_part)
+        states[key] = state
+
+    output: list[dict[str, Any]] = []
+    for (protocol, port), addresses in sorted(bindings.items()):
         output.append({
             "ip": normalized_asset_ip,
             "protocol": protocol,
             "port": port,
-            "state": state,
+            "state": states[(protocol, port)],
             "name": "مستمع TCP محلي" if protocol == "tcp" else "منفذ UDP محلي مرتبط",
             "product": None,
             "version": None,
-            "extra_info": f"عنوان الربط المحلي: {host_part}",
+            "extra_info": "عناوين الربط المحلية: " + "، ".join(sorted(addresses)),
         })
     return output
 
