@@ -100,6 +100,35 @@ def test_collector_uses_only_fixed_local_commands_and_reads_dns(tmp_path):
     ]
 
 
+def test_neighbor_parser_keeps_only_private_local_cached_entries():
+    raw = json.dumps([
+        {"dst": "192.168.8.1", "dev": "wlan0", "lladdr": "aa:bb:cc:dd:ee:01",
+         "state": ["REACHABLE"]},
+        {"dst": "192.168.8.15", "dev": "wlan0", "lladdr": "aa:bb:cc:dd:ee:15",
+         "state": ["STALE"]},
+        {"dst": "8.8.8.8", "dev": "wlan0", "state": ["REACHABLE"]},
+        {"dst": "192.168.8.22", "dev": "wlan0", "state": ["FAILED"]},
+    ])
+    devices = parse_neighbor_json(raw)
+
+    assert [item["ip"] for item in devices] == ["192.168.8.1", "192.168.8.15"]
+    assert devices[0]["state"] == "up"
+    assert devices[1]["state"] == "unknown"
+    assert devices[0]["mac"] == "aa:bb:cc:dd:ee:01"
+
+
+def test_neighbor_collector_uses_only_neighbor_cache_command():
+    calls = []
+
+    def runner(program, arguments):
+        calls.append((program, tuple(arguments)))
+        return '[{"dst":"192.168.8.1","state":["REACHABLE"]}]'
+
+    snapshot = collect_neighbor_snapshot(runner)
+    assert snapshot.devices[0]["ip"] == "192.168.8.1"
+    assert calls == [("ip", ("-j", "neigh", "show"))]
+
+
 def test_command_runner_rejects_any_unlisted_command():
     with pytest.raises(ValueError):
         run_readonly_command("bash", ("-c", "echo unsafe"))
