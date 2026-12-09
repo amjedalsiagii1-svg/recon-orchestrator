@@ -112,6 +112,7 @@ def test_report_includes_imported_assets_services_and_provenance(tmp_path):
             "name": "https",
             "product": "Web",
             "version": "2.0",
+            "extra_info": "عنوان الربط المحلي: 0.0.0.0",
         }],
         authorization_confirmed=True,
     )
