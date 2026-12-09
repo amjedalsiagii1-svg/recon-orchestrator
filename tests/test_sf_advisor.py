@@ -3,6 +3,7 @@ from sf_desktop.advisor import (
     SAFE_COMMANDS,
     commands_for_report,
     recommendations_for_evidence,
+    review_local_services,
     severity_counts,
 )
 
@@ -35,3 +36,23 @@ def test_command_catalog_is_local_read_only_and_has_explanations():
     assert len(commands) >= 5
     assert all(c.command and c.purpose and c.expected and c.prerequisites for c in commands)
     assert all("nmap" not in c.command.lower() for c in commands)
+
+
+
+def test_local_service_review_is_limited_to_observed_bind_addresses():
+    reviews = review_local_services([
+        {
+            "protocol": "tcp",
+            "port": 8080,
+            "extra_info": "عناوين الربط المحلية: 0.0.0.0، 127.0.0.1",
+        },
+        {
+            "protocol": "tcp",
+            "port": 631,
+            "extra_info": "عناوين الربط المحلية: 127.0.0.1",
+        },
+    ])
+    assert reviews[0]["classification"] == "مراجعة إعداد"
+    assert "لا يثبت إمكانية الوصول" in reviews[0]["detail"]
+    assert reviews[1]["classification"] == "محلي فقط"
+    assert "لا يُجر اختبار" in reviews[1]["detail"]
