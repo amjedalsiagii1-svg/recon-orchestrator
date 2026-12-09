@@ -7,11 +7,13 @@ cache data; it does not activate legacy network scanners or exploit modules.
 from __future__ import annotations
 
 import hashlib
+import ipaddress
 import json
 from datetime import datetime
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
+    QAbstractItemView,
     QCheckBox,
     QComboBox,
     QFrame,
@@ -32,7 +34,7 @@ from sf_desktop.advisor import review_local_services
 from sf_desktop.environment import PROJECT_ROOT
 from sf_desktop.local_audit import collect_local_snapshot, collect_neighbor_snapshot
 from sf_desktop.reporting import ReportError, generate_session_report
-from sf_desktop.scope_guard import validate_scope_entry
+from sf_desktop.scope_guard import MAX_SCOPE_ADDRESSES, validate_scope_entry
 from sf_desktop.storage import SFStore, StoreError
 
 
@@ -314,6 +316,8 @@ class MainWindow(QMainWindow):
         self.neighbor_button.clicked.connect(self._read_neighbor_cache)
         layout.addWidget(self.neighbor_button)
         self.neighbor_table = _table(["عنوان IP", "عنوان MAC", "الحالة"])
+        self.neighbor_table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.neighbor_table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         layout.addWidget(self.neighbor_table, 1)
         self.neighbor_status = _label("لم تتم قراءة جدول الأجهزة بعد.", "Muted")
         layout.addWidget(self.neighbor_status)
@@ -335,11 +339,14 @@ class MainWindow(QMainWindow):
         self.scope_input = QLineEdit()
         self.scope_input.setPlaceholderText("مثال: 192.168.1.10 أو 192.168.1.0/24")
         row.addWidget(self.scope_input, 1)
-        self.scope_add_button = QPushButton("إضافة إلى النطاق")
+        self.scope_add_button = QPushButton("إضافة النطاق")
         self.scope_add_button.setObjectName("ActionButton")
         self.scope_add_button.clicked.connect(self._add_scope_entry)
         row.addWidget(self.scope_add_button)
         layout.addLayout(row)
+        self.scope_device_button = QPushButton("اعتماد الجهاز المحدد من الخطوة 2")
+        self.scope_device_button.clicked.connect(self._add_selected_neighbor_to_scope)
+        layout.addWidget(self.scope_device_button)
         self.scope_table = _table(["النطاق المعتمد", "التحقق", "النتيجة"])
         layout.addWidget(self.scope_table, 1)
         self.scope_status = _label("لم تتم إضافة نطاق بعد.", "Muted")
@@ -626,8 +633,22 @@ class MainWindow(QMainWindow):
         if not check.allowed or not check.normalized:
             self.scope_status.setText("رُفض النطاق: " + check.reason)
             return
-        if check.normalized in self.scope_values:
-            self.scope_status.setText("هذا النطاق موجود بالفعل في القائمة.")
+        requested_network = ipaddress.ip_network(check.normalized, strict=True)
+        existing_networks = [
+            ipaddress.ip_network(value, strict=True) for value in self.scope_values
+        ]
+        if any(
+            requested_network.version == existing.version
+            and requested_network.overlaps(existing)
+            for existing in existing_networks
+        ):
+            self.scope_status.setText("هذا النطاق يتداخل مع نطاق معتمد سابقاً.")
+            return
+        total_addresses = sum(network.num_addresses for network in existing_networks)
+        if total_addresses + requested_network.num_addresses > MAX_SCOPE_ADDRESSES:
+            self.scope_status.setText(
+                f"مجموع العناوين في النطاق يتجاوز الحد المسموح ({MAX_SCOPE_ADDRESSES})."
+            )
             return
         try:
             self.store.add_evidence(
@@ -651,6 +672,15 @@ class MainWindow(QMainWindow):
             self._refresh_scope_view()
         except (ValueError, StoreError, OSError) as exc:
             QMessageBox.warning(self, "تعذر حفظ النطاق", str(exc))
+
+    def _add_selected_neighbor_to_scope(self) -> None:
+        row = self.neighbor_table.currentRow()
+        item = self.neighbor_table.item(row, 0) if row >= 0 else None
+        if item is None:
+            self.scope_status.setText("حدد جهازاً من جدول الخطوة الثانية أولاً.")
+            return
+        self.scope_input.setText(item.text())
+        self._add_scope_entry()
 
     def _refresh_scope_view(self) -> None:
         if not hasattr(self, "scope_table"):
@@ -683,10 +713,22 @@ class MainWindow(QMainWindow):
             self.inventory_status.setText(f"تعذر قراءة الأدلة: {exc}")
             return
 
+        scope_networks = [
+            ipaddress.ip_network(value, strict=True) for value in self.scope_values
+        ]
+        omitted_out_of_scope = 0
         for asset in assets:
+            source_type = asset.get("source_type")
+            if source_type == "neighbor-readonly":
+                address = ipaddress.ip_address(asset["ip"])
+                if not any(
+                    address.version == network.version and address in network
+                    for network in scope_networks
+                ):
+                    omitted_out_of_scope += 1
+                    continue
             row = self.assets_table.rowCount()
             self.assets_table.insertRow(row)
-            source_type = asset.get("source_type")
             source = {
                 "local-readonly": "الجهاز الحالي",
                 "neighbor-readonly": "ذاكرة الجوار المحلية",
@@ -713,7 +755,9 @@ class MainWindow(QMainWindow):
                 self.services_table.setItem(row, col, QTableWidgetItem(str(value)))
         self.local_services = [item for item in services if item.get("source_type") == "local-readonly"]
         self.inventory_status.setText(
-            f"الأصول المسجلة: {len(assets)} · الخدمات المسجلة: {len(services)} · "
+            f"الأصول الظاهرة ضمن النطاق: {self.assets_table.rowCount()} · "
+            f"أجهزة الجوار المستبعدة خارج النطاق: {omitted_out_of_scope} · "
+            f"الخدمات المسجلة: {len(services)} · "
             f"منافذ الاستماع المحلية على جهازك: {len(self.local_services)}"
         )
 
