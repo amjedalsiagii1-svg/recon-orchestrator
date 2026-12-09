@@ -141,6 +141,11 @@ def test_scope_step_rejects_unconfirmed_and_public_targets(qapp, tmp_path, monke
     monkeypatch.setattr(window_module := __import__(
         "sf_desktop.window", fromlist=["collect_local_snapshot"]
     ), "collect_local_snapshot", local_snapshot)
+    monkeypatch.setattr(
+        window_module.QMessageBox,
+        "warning",
+        lambda *args, **kwargs: window_module.QMessageBox.StandardButton.Ok,
+    )
     window = MainWindow()
     try:
         window._start_or_refresh_assessment()
