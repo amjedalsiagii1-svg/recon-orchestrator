@@ -88,7 +88,7 @@ def _render(
         f"<td>{_e(item.get('version'))}</td><td>{_e(item.get('extra_info'))}</td>"
         f"<td>{_e(item.get('source_name'))}</td></tr>"
         for item in services
-    ) or "<tr><td colspan='8' class='empty'>لا توجد خدمات مستوردة في هذه الجلسة.</td></tr>"
+    ) or "<tr><td colspan='9' class='empty'>لا توجد خدمات مستوردة في هذه الجلسة.</td></tr>"
 
     import_rows = "".join(
         "<tr>"
