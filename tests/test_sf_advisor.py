@@ -55,4 +55,4 @@ def test_local_service_review_is_limited_to_observed_bind_addresses():
     assert reviews[0]["classification"] == "مراجعة إعداد"
     assert "لا يثبت إمكانية الوصول" in reviews[0]["detail"]
     assert reviews[1]["classification"] == "محلي فقط"
-    assert "لا يُجر اختبار" in reviews[1]["detail"]
+    assert "لم يُجر اختبار وصول" in reviews[1]["detail"]
