@@ -104,7 +104,7 @@ class SFStore:
                     session_id TEXT NOT NULL,
                     source_name TEXT NOT NULL,
                     source_type TEXT NOT NULL DEFAULT 'file'
-                        CHECK(source_type IN ('file', 'local-readonly')),
+                        CHECK(source_type IN ('file', 'local-readonly', 'neighbor-readonly')),
                     sha256 TEXT NOT NULL,
                     imported_at TEXT NOT NULL,
                     asset_count INTEGER NOT NULL,
@@ -178,6 +178,61 @@ class SFStore:
                 connection.execute(
                     "ALTER TABLE imports ADD COLUMN authorization_recorded_at TEXT"
                 )
+
+            # Existing installations may have an older CHECK constraint that
+            # permits only file/local-readonly. Rebuild the parent table while
+            # foreign-key enforcement is temporarily disabled, preserving every
+            # import ID and all child references from assets/services.
+            table_info = connection.execute(
+                "SELECT sql FROM sqlite_master WHERE type='table' AND name='imports'"
+            ).fetchone()
+            imports_sql = str(table_info["sql"] or "") if table_info else ""
+            if "neighbor-readonly" not in imports_sql:
+                connection.execute("PRAGMA foreign_keys = OFF")
+                connection.execute(
+                    """
+                    CREATE TABLE imports_new (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        session_id TEXT NOT NULL,
+                        source_name TEXT NOT NULL,
+                        source_type TEXT NOT NULL DEFAULT 'file'
+                            CHECK(source_type IN ('file', 'local-readonly', 'neighbor-readonly')),
+                        sha256 TEXT NOT NULL,
+                        imported_at TEXT NOT NULL,
+                        asset_count INTEGER NOT NULL,
+                        service_count INTEGER NOT NULL,
+                        skipped_host_count INTEGER NOT NULL,
+                        authorization_confirmed INTEGER NOT NULL DEFAULT 0
+                            CHECK(authorization_confirmed IN (0, 1)),
+                        authorization_recorded_at TEXT,
+                        UNIQUE(session_id, sha256),
+                        FOREIGN KEY(session_id) REFERENCES sessions(id) ON DELETE CASCADE
+                    )
+                    """
+                )
+                connection.execute(
+                    """
+                    INSERT INTO imports_new(
+                        id, session_id, source_name, source_type, sha256, imported_at,
+                        asset_count, service_count, skipped_host_count,
+                        authorization_confirmed, authorization_recorded_at
+                    )
+                    SELECT
+                        id, session_id, source_name, source_type, sha256, imported_at,
+                        asset_count, service_count, skipped_host_count,
+                        authorization_confirmed, authorization_recorded_at
+                    FROM imports
+                    """
+                )
+                connection.execute("DROP TABLE imports")
+                connection.execute("ALTER TABLE imports_new RENAME TO imports")
+                connection.commit()
+                connection.execute("PRAGMA foreign_keys = ON")
+                violations = connection.execute("PRAGMA foreign_key_check").fetchall()
+                if violations:
+                    raise sqlite3.IntegrityError(
+                        "ترحيل جدول الاستيراد أدى إلى مخالفات في المفاتيح الخارجية"
+                    )
         if os.name == "posix" and self.path.exists():
             self.path.chmod(0o600)
 
