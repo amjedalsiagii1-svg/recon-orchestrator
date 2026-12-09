@@ -384,7 +384,7 @@ class MainWindow(QMainWindow):
         self.select_targets_button.clicked.connect(self._save_selected_targets)
         row.addWidget(self.select_targets_button)
         self.targets_status = _label("لم تُعتمد أهداف بعد.", "Muted")
-        layout.addWidget(row)
+        layout.addLayout(row)
         layout.addWidget(self.targets_status)
         return page
 
