@@ -703,11 +703,16 @@ class MainWindow(QMainWindow):
         self.scope_values = []
         if not self.store or not self.session_id:
             return
+        authorisation_recorded = False
         for item in self._session_evidence():
             if item["source"] == "user-approved-scope":
-                value = (item.get("payload") or {}).get("scope")
+                payload = item.get("payload") or {}
+                value = payload.get("scope")
                 if isinstance(value, str) and value not in self.scope_values:
                     self.scope_values.append(value)
+                authorisation_recorded = authorisation_recorded or payload.get("authorization_confirmed") is True
+        if hasattr(self, "authorization_checkbox"):
+            self.authorization_checkbox.setChecked(authorisation_recorded)
 
     def _add_scope_entry(self) -> None:
         if not self._require_session():
@@ -796,14 +801,35 @@ class MainWindow(QMainWindow):
         try:
             snapshot = collect_neighbor_snapshot(self._recorded_local_command)
             devices = [dict(item) for item in snapshot.devices]
+            saved_note = (
+                f"أعاد جدول الجوار المحلي {len(devices)} سجلاً وقت الجمع. "
+                "هذه الذاكرة قد تكون ناقصة أو قديمة ولا تمثل جرداً كاملاً."
+            )
+            if devices:
+                payload = json.dumps(
+                    devices, ensure_ascii=False, sort_keys=True, separators=(",", ":")
+                ).encode("utf-8")
+                digest = hashlib.sha256(payload).hexdigest()
+                imported = self.store.import_inventory(
+                    self.session_id,
+                    source_name="ذاكرة ARP/NDP المحلية",
+                    source_type="neighbor-readonly",
+                    sha256=digest,
+                    assets=devices,
+                    services=[],
+                    authorization_confirmed=True,
+                )
+                saved_note += (
+                    " تم حفظ الأصول ومصدرها."
+                    if not imported["duplicate"] else " هذه اللقطة محفوظة مسبقاً."
+                )
+            if snapshot.warnings:
+                saved_note += " " + " ".join(snapshot.warnings)
             self._add_evidence_once(
                 source="discovery",
                 category="asset",
                 title="قراءة ذاكرة ARP/NDP المحلية",
-                detail=(
-                    f"أعاد جدول الجوار المحلي {len(devices)} سجلاً وقت الجمع. "
-                    "هذه الذاكرة قد تكون ناقصة أو قديمة ولا تمثل جرداً كاملاً."
-                ),
+                detail=saved_note,
                 confidence=0.8 if devices else 0.3,
                 payload={
                     "method": "passive-neighbor-cache",
@@ -816,6 +842,7 @@ class MainWindow(QMainWindow):
                 f"قراءة سلبية فقط: {len(devices)} سجلاً. لا تُرسل هذه الخطوة أي حزم اكتشاف."
             )
             self._refresh_discovery_view()
+            self._refresh_targets_view()
         except (OSError, RuntimeError, ValueError, StoreError) as exc:
             QMessageBox.warning(self, "تعذر قراءة ذاكرة الجوار", str(exc))
 
