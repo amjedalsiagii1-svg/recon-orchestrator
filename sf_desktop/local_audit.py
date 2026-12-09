@@ -38,6 +38,37 @@ class LocalAuditSnapshot:
             asdict(self), ensure_ascii=False, sort_keys=True, separators=(",", ":")
         )
 
+    def fingerprint_json(self) -> str:
+        """Return stable snapshot content for detecting unchanged local state.
+
+        Collection time is intentionally excluded. Unordered OS result groups
+        are sorted so their presentation order cannot create a false change.
+        """
+        payload = asdict(self)
+        payload.pop("collected_at", None)
+        payload["interfaces"] = sorted(
+            (
+                {**item, "addresses": sorted(item.get("addresses", []))}
+                for item in payload["interfaces"]
+            ),
+            key=lambda item: item.get("name", ""),
+        )
+        payload["assets"] = sorted(
+            payload["assets"], key=lambda item: item.get("ip", "")
+        )
+        payload["services"] = sorted(
+            payload["services"],
+            key=lambda item: (
+                item.get("ip", ""),
+                item.get("protocol", ""),
+                item.get("port", 0),
+                item.get("extra_info") or "",
+            ),
+        )
+        return json.dumps(
+            payload, ensure_ascii=False, sort_keys=True, separators=(",", ":")
+        )
+
 
 def run_readonly_command(program: str, arguments: Sequence[str]) -> str:
     """Run only a fixed read-only local command, with no shell and a short timeout."""
