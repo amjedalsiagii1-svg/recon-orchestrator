@@ -56,6 +56,19 @@ def test_listener_parser_keeps_tcp_and_udp_ports_without_process_arguments():
     assert all("pid=" not in (row["extra_info"] or "") for row in rows)
 
 
+def test_listener_parser_preserves_multiple_bind_addresses_for_same_port():
+    raw = (
+        "tcp LISTEN 0 128 127.0.0.1:8080 0.0.0.0:*\\n"
+        "tcp LISTEN 0 128 192.168.8.30:8080 0.0.0.0:*\\n"
+    )
+    rows = parse_local_listeners(raw, "192.168.8.30")
+
+    assert len(rows) == 1
+    assert rows[0]["port"] == 8080
+    assert "127.0.0.1" in rows[0]["extra_info"]
+    assert "192.168.8.30" in rows[0]["extra_info"]
+
+
 def test_collector_uses_only_fixed_local_commands_and_reads_dns(tmp_path):
     from pathlib import Path
 
