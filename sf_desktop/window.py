@@ -674,19 +674,14 @@ class MainWindow(QMainWindow):
             self.session_summary.setText(
                 f"الجلسة: {session['name']} · {self.session_id}"
             )
-            self.environment_summary.setText(
-                f"الجهاز: {snapshot.hostname}
-"
-                f"الواجهات: {interface_text}
-"
-                f"البوابة المرصودة: {snapshot.default_gateway or 'غير متاحة'}
-"
-                f"الواجهة المستخدمة للمسار الافتراضي: {snapshot.default_interface or 'غير معروفة'}
-"
-                f"DNS: {'، '.join(snapshot.dns_servers) or 'غير متاح'}
-"
-                f"العناوين المحلية: {len(snapshot.assets)} · مقابس الاستماع المحلية: {len(snapshot.services)}"
-            )
+            self.environment_summary.setText("\\n".join((
+                f"الجهاز: {snapshot.hostname}",
+                f"الواجهات: {interface_text}",
+                f"البوابة المرصودة: {snapshot.default_gateway or 'غير متاحة'}",
+                f"الواجهة المستخدمة للمسار الافتراضي: {snapshot.default_interface or 'غير معروفة'}",
+                f"DNS: {'، '.join(snapshot.dns_servers) or 'غير متاح'}",
+                f"العناوين المحلية: {len(snapshot.assets)} · مقابس الاستماع المحلية: {len(snapshot.services)}",
+            )))
             self.environment_status.setText(
                 "حُفظت لقطة البيئة. "
                 + ("لم تتغير عن السابقة." if result["duplicate"] else "سُجلت كل قراءات الأوامر في دفتر التنفيذ.")
