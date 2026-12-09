@@ -157,6 +157,77 @@ def test_local_readonly_snapshot_does_not_require_network_authorization(tmp_path
     assert store.list_imports(session["id"])[0]["source_type"] == "local-readonly"
 
 
+def test_existing_database_source_constraint_is_migrated_safely(tmp_path):
+    import sqlite3
+    import hashlib
+
+    path = tmp_path / "legacy-sf.sqlite3"
+    connection = sqlite3.connect(path)
+    connection.executescript(
+        """
+        CREATE TABLE sessions (
+            id TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
+            status TEXT NOT NULL CHECK(status IN ('open', 'closed')),
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+        CREATE TABLE imports (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            session_id TEXT NOT NULL,
+            source_name TEXT NOT NULL,
+            source_type TEXT NOT NULL DEFAULT 'file'
+                CHECK(source_type IN ('file', 'local-readonly')),
+            sha256 TEXT NOT NULL,
+            imported_at TEXT NOT NULL,
+            asset_count INTEGER NOT NULL,
+            service_count INTEGER NOT NULL,
+            skipped_host_count INTEGER NOT NULL,
+            authorization_confirmed INTEGER NOT NULL DEFAULT 0
+                CHECK(authorization_confirmed IN (0, 1)),
+            authorization_recorded_at TEXT,
+            UNIQUE(session_id, sha256),
+            FOREIGN KEY(session_id) REFERENCES sessions(id) ON DELETE CASCADE
+        );
+        INSERT INTO sessions VALUES (
+            'legacy-session', 'جلسة قديمة', 'open', '2026-01-01', '2026-01-01'
+        );
+        INSERT INTO imports(
+            session_id, source_name, source_type, sha256, imported_at,
+            asset_count, service_count, skipped_host_count,
+            authorization_confirmed, authorization_recorded_at
+        ) VALUES (
+            'legacy-session', 'قديم.xml', 'file',
+            'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+            '2026-01-01', 0, 0, 0, 1, '2026-01-01'
+        );
+        """
+    )
+    connection.close()
+
+    store = SFStore(path)
+    old_records = store.list_imports("legacy-session")
+    assert len(old_records) == 1
+    assert old_records[0]["source_type"] == "file"
+
+    migrated_sql = sqlite3.connect(path).execute(
+        "SELECT sql FROM sqlite_master WHERE type='table' AND name='imports'"
+    ).fetchone()[0]
+    assert "neighbor-readonly" in migrated_sql
+
+    result = store.import_inventory(
+        "legacy-session",
+        source_name="جدول الجوار",
+        source_type="neighbor-readonly",
+        sha256=hashlib.sha256(b"neighbor-after-migration").hexdigest(),
+        assets=[{"ip": "192.168.8.1", "state": "up"}],
+        services=[],
+        authorization_confirmed=True,
+    )
+    assert result["source_type"] == "neighbor-readonly"
+    assert len(store.list_imports("legacy-session")) == 2
+
+
 def test_neighbor_inventory_requires_explicit_authorization_and_stores_provenance(tmp_path):
     import hashlib
 
