@@ -66,7 +66,7 @@ def test_report_rejects_missing_session(tmp_path):
         generate_session_report(store, "missing", tmp_path / "out")
 
 
-def test_report_contains_explainable_guidance_and_safe_commands(tmp_path):
+def test_report_contains_scope_and_session_remediation_without_generic_command_catalog(tmp_path):
     store = SFStore(tmp_path / "sf.sqlite3")
     session = store.create_session("جلسة مراجعة خدمة")
     store.add_evidence(
@@ -78,14 +78,37 @@ def test_report_contains_explainable_guidance_and_safe_commands(tmp_path):
         confidence=0.7,
         payload={"severity": "high", "verification_status": "unverified"},
     )
+    store.add_evidence(
+        session["id"],
+        source="user-approved-scope",
+        category="asset",
+        title="نطاق التقييم المعتمد",
+        detail="تم تأكيد تفويض المستخدم لهذا النطاق.",
+        confidence=1.0,
+        payload={"scope": "192.168.8.0/24", "authorization_confirmed": True},
+    )
+    store.add_evidence(
+        session["id"],
+        source="remediation-plan",
+        category="note",
+        title="خطة المعالجة: مراجعة خدمة محلية",
+        detail="سبب المعالجة: الربط على جميع الواجهات.",
+        confidence=0.9,
+        payload={
+            "status": "planned",
+            "recommended_action": "راجع واجهة الربط والحاجة إليها.",
+        },
+    )
     report = generate_session_report(store, session["id"], tmp_path / "out")
     content = report.read_text(encoding="utf-8")
-    assert "مراجعة الحاجة إلى الخدمة" in content
-    assert "ip -br address" in content
-    assert "ss -lntup" in content
-    assert "ماذا يفعل؟" in content
-    assert "unverified" in content  # user-entered evidence remains explicitly unverified
+
+    assert "192.168.8.0/24" in content
+    assert "خطة المعالجة" in content
+    assert "راجع واجهة الربط والحاجة إليها" in content
+    assert "unverified" in content
     assert "لا تُعرض نتائج فحص لم تُنفذ" in content
+    assert "ip -br address" not in content
+    assert "ss -lntup" not in content
 
 
 def test_report_includes_imported_assets_services_and_provenance(tmp_path):
