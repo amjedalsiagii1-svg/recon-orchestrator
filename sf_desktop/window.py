@@ -861,24 +861,29 @@ class MainWindow(QMainWindow):
                 result.stdout.encode("utf-8"),
                 source_name=f"Nmap host discovery {network}",
                 scope=self._scope_policy(),
+                allow_empty_assets=True,
             )
-            imported = self.store.import_inventory(
-                self.session_id,
-                source_name=f"Nmap host discovery {network}",
-                source_type="authorized-scan",
-                sha256=parsed.sha256,
-                assets=parsed.asset_dicts(),
-                services=parsed.service_dicts(),
-                skipped_host_count=parsed.skipped_host_count,
-                authorization_confirmed=True,
-            )
+            imported = None
+            if parsed.assets:
+                imported = self.store.import_inventory(
+                    self.session_id,
+                    source_name=f"Nmap host discovery {network}",
+                    source_type="authorized-scan",
+                    sha256=parsed.sha256,
+                    assets=parsed.asset_dicts(),
+                    services=parsed.service_dicts(),
+                    skipped_host_count=parsed.skipped_host_count,
+                    authorization_confirmed=True,
+                )
             self._add_evidence_once(
                 source="discovery",
                 category="asset",
                 title=f"اكتشاف مضيفين داخل {network}",
                 detail=(
-                    f"اكتمل أمر اكتشاف المضيفين؛ أُعيد {len(parsed.assets)} عنواناً ضمن النطاق. "
-                    "عدم الاستجابة لا يثبت غياب جهاز، وقد تمنع السياسات الشبكية الاكتشاف."
+                    f"اكتمل أمر اكتشاف المضيفين؛ أُعيد {len(parsed.assets)} عنواناً ضمن النطاق "
+                    f"واستُبعد {parsed.skipped_host_count} سجل مضيف. "
+                    "إذا كان العدد صفراً فهذه نتيجة غير حاسمة، لا تثبت غياب الأجهزة؛ "
+                    "وقد تمنع السياسات الشبكية الاكتشاف."
                 ),
                 confidence=0.8 if parsed.assets else 0.3,
                 payload={
@@ -887,12 +892,20 @@ class MainWindow(QMainWindow):
                     "asset_count": len(parsed.assets),
                     "skipped_host_count": parsed.skipped_host_count,
                     "warnings": list(parsed.warnings),
-                    "verification_status": "observed-with-bounded-method",
+                    "verification_status": (
+                        "observed-with-bounded-method"
+                        if parsed.assets else "completed-zero-hosts-inconclusive"
+                    ),
                 },
             )
+            if imported is None:
+                import_status = "لم تُرصد أجهزة مستجيبة بهذه الطريقة؛ لا يعني ذلك خلو الشبكة."
+            else:
+                import_status = (
+                    "السجل مكرر." if imported["duplicate"] else "تم حفظ النتائج ومصدرها."
+                )
             self.discovery_status.setText(
-                f"الأجهزة التي أعادت استجابة: {len(parsed.assets)}. "
-                + ("السجل مكرر." if imported["duplicate"] else "تم حفظ النتائج ومصدرها.")
+                f"الأجهزة التي أعادت استجابة: {len(parsed.assets)}. {import_status}"
             )
             self._refresh_all()
         except (NmapImportError, OSError, RuntimeError, ValueError, StoreError) as exc:
