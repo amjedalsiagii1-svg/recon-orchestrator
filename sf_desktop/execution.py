@@ -181,9 +181,9 @@ def _interpret_success(check_id: str, output: str) -> str:
                 "حالة الواجهة وحدها لا تثبت أن المضيف قابل للوصول."
             )
         if check_id == "network.route-target":
-            match = re.search(r"\\bdev\\s+([A-Za-z0-9_.:-]{1,32})", output)
-            source = re.search(r"\\bsrc\\s+([^\\s]+)", output)
-            via = re.search(r"\\bvia\\s+([^\\s]+)", output)
+            match = re.search(r"\bdev\s+([A-Za-z0-9_.:-]{1,32})", output)
+            source = re.search(r"\bsrc\s+([^\\s]+)", output)
+            via = re.search(r"\bvia\s+([^\\s]+)", output)
             if not match:
                 return (
                     "ip route get لم يُعد واجهة خروج واضحة. أوقف SF الفحص الشبكي؛ "
@@ -394,8 +394,8 @@ class CommandExecutor:
             raise RuntimeError(
                 f"تعذر تحديد واجهة الخروج للهدف {target}: {route.interpretation} {route.stderr}".strip()
             )
-        device = re.search(r"\\bdev\\s+([A-Za-z0-9_.:-]{1,32})", route.stdout)
-        source = re.search(r"\\bsrc\\s+([^\\s]+)", route.stdout)
+        device = re.search(r"\bdev\s+([A-Za-z0-9_.:-]{1,32})", route.stdout)
+        source = re.search(r"\bsrc\s+([^\\s]+)", route.stdout)
         if not device:
             raise RuntimeError(
                 f"لم يُعد جدول التوجيه واجهة خروج واضحة للهدف {target}؛ أُوقف الفحص قبل الإرسال."
