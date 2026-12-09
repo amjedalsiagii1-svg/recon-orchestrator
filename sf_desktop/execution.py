@@ -281,8 +281,8 @@ def _interpret_success(check_id: str, output: str) -> str:
                 "النتيجة محدودة بالمنافذ والطريقة والوقت المسجل في هذا الفحص."
             )
         if check_id in {"service.http-head", "service.https-head"}:
-            match = re.search(r"SF_HTTP_STATUS:(\\d{3})", output)
-            remote = re.search(r"SF_REMOTE_IP:([^\\s]+)", output)
+            match = re.search(r"SF_HTTP_STATUS:(\d{3})", output)
+            remote = re.search(r"SF_REMOTE_IP:([^\s]+)", output)
             if not match:
                 return (
                     "أكمل curl الأمر دون استخراج رمز HTTP. راجع stdout وstderr لمعرفة "
