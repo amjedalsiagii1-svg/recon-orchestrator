@@ -246,7 +246,7 @@ class MainWindow(QMainWindow):
 
         root.addWidget(sidebar)
         root.addWidget(content, 1)
-        self.setCentralWidget(root)
+        self.setCentralWidget(root_widget)
         self.setLayoutDirection(Qt.LayoutDirection.RightToLeft)
         self.setStyleSheet(APP_STYLE)
 
