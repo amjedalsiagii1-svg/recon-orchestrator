@@ -216,7 +216,7 @@ footer {{ color:var(--muted); text-align:center; font-size:12px; padding:18px; }
   <h2>الخدمات والمنافذ</h2>
   <p class="muted">الحالة والإصدار كما وردا في المصدر. في التحليل المحلي تعني listening/bound وجود مقبس محلي، ولا تثبت وحدها إمكانية الوصول من شبكة أخرى أو من الإنترنت.</p>
   <table>
-    <thead><tr><th>الأصل</th><th>البروتوكول</th><th>المنفذ</th><th>الحالة</th><th>الخدمة</th><th>المنتج</th><th>الإصدار</th><th>المصدر</th></tr></thead>
+    <thead><tr><th>الأصل</th><th>البروتوكول</th><th>المنفذ</th><th>الحالة</th><th>الخدمة</th><th>المنتج</th><th>الإصدار</th><th>معلومات إضافية / عنوان الربط</th><th>المصدر</th></tr></thead>
     <tbody>{service_rows}</tbody>
   </table>
 </section>
