@@ -56,3 +56,15 @@ def test_local_service_review_is_limited_to_observed_bind_addresses():
     assert "لا يثبت إمكانية الوصول" in reviews[0]["detail"]
     assert reviews[1]["classification"] == "محلي فقط"
     assert "لم يُجر اختبار وصول" in reviews[1]["detail"]
+
+
+def test_local_service_review_normalizes_scoped_ipv6_bind_addresses():
+    review = review_local_services([
+        {
+            "protocol": "udp",
+            "port": 546,
+            "extra_info": "عناوين الربط المحلية: [fe80::f848:70b8:6724:195f]%eth1",
+        }
+    ])[0]
+    assert review["classification"] == "عنوان محدد"
+    assert review["addresses"] == "fe80::f848:70b8:6724:195f"
