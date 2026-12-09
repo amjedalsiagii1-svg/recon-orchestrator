@@ -1,5 +1,24 @@
 # Changelog
 
+## [SF Assessment V2] — 2026-12-10
+
+### Changed
+- Replaced the local-snapshot-first flow with a scope-first assessment sequence: environment, scope/policy, discovery, target selection, service identification, protocol verification, remediation review, and report/QA.
+- Added explicit target checkboxes instead of relying on incidental table-row selection.
+- Restricted target/service work to the authorized scope and recorded the kernel-selected egress interface before network operations.
+
+### Added
+- SQLite execution ledger that records actual argument vectors, start/end, return code, timeouts, redacted stdout/stderr, expected results, interpretation, next step, and output hash.
+- Bounded Nmap host discovery and TCP connect/service identification profiles.
+- HTTP/HTTPS HEAD verification for previously observed open TCP services, preserving TLS certificate validation.
+- HTML execution cards that show actual commands and output rather than presenting a generic command catalogue.
+
+### Safety and accuracy
+- No severity or CVE is inferred from a port number alone.
+- A successful process exit is not represented as a secure target.
+- Missing responses are treated as inconclusive, not proof that a device is absent.
+- No exploitation, credential guessing, DoS, stealth scans, unrestricted NSE, or UDP sweep is enabled.
+
 ## [SF Eight-Step Workflow] — 2026-12-10
 
 ### Changed
