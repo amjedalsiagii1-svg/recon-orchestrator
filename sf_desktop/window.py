@@ -1168,8 +1168,7 @@ class MainWindow(QMainWindow):
             )
             self._refresh_verification_view()
             self.verification_status.setText(
-                f"{result.status}: {result.interpretation}
-"
+                f"{result.status}: {result.interpretation}\\n"
                 f"الخطوة التالية: {result.next_step}"
             )
         except (OSError, RuntimeError, ValueError, PermissionError, StoreError) as exc:
