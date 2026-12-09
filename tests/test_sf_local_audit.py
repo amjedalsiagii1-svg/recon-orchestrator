@@ -10,6 +10,8 @@ from sf_desktop.local_audit import (
     parse_default_route_json,
     parse_ip_address_json,
     parse_local_listeners,
+    parse_neighbor_json,
+    collect_neighbor_snapshot,
     run_readonly_command,
 )
 
