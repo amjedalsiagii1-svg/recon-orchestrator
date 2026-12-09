@@ -1,5 +1,23 @@
 # Changelog
 
+## [SF Eight-Step Workflow] — 2026-12-10
+
+### Changed
+- Replaced the multi-page dashboard, sessions, evidence, inventory, command, reports, and diagnostics navigation with one guided eight-step assessment workflow.
+- Moved session creation, evidence capture, remediation planning, HTML reporting, and quality checks into the step where each action is used.
+- Removed standalone command and system-diagnostics pages from the primary interface.
+
+### Added
+- Passive reading of the existing local ARP/NDP neighbor cache, gated by an explicit authorization confirmation.
+- A private/local-only scope entry step with strict bounds and authorization recording.
+- Evidence-based local service bind review and a persisted remediation plan.
+- A final quality step that verifies session artifacts and report integrity.
+
+### Safety and accuracy
+- No active host discovery, remote port scanning, exploit execution, or legacy runner activation.
+- The neighbor cache may be incomplete; local listening services are never attributed to neighbor devices.
+- Risk review describes observed configuration only and does not claim an unverified vulnerability.
+
 ## [SF Desktop 0.4.0] — 2026-11-20
 
 ### Changed
