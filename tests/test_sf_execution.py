@@ -198,3 +198,106 @@ def test_active_scans_reject_loopback_and_link_local_even_when_in_local_scope(tm
         executor.run_tcp_service_scan("fe80::1")
     assert calls == []
     assert store.list_command_runs(session_id) == []
+
+
+
+def _add_observed_http_service(store, session_id, target="192.168.8.10", port=8080):
+    store.import_inventory(
+        session_id,
+        source_name="Nmap scan result",
+        source_type="authorized-scan",
+        sha256=hashlib.sha256(f"{target}:{port}".encode()).hexdigest(),
+        assets=[{"ip": target, "hostname": None, "mac": None, "vendor": None, "state": "up"}],
+        services=[{
+            "ip": target,
+            "protocol": "tcp",
+            "port": port,
+            "state": "open",
+            "name": "http",
+            "product": None,
+            "version": None,
+            "extra_info": None,
+        }],
+        authorization_confirmed=True,
+    )
+
+
+def test_http_head_check_requires_previously_observed_open_service(tmp_path, monkeypatch):
+    store, session_id = _store(tmp_path)
+    calls = []
+    monkeypatch.setattr("sf_desktop.execution.shutil.which", lambda program: "/usr/bin/curl")
+    policy = ScopePolicy.from_values(["192.168.8.0/24"])
+    executor = CommandExecutor(
+        store, session_id, scope=policy, authorization_confirmed=True,
+        process_runner=lambda argv, timeout: calls.append(tuple(argv)),
+    )
+
+    with pytest.raises(PermissionError, match="لم يُرصد مفتوحاً"):
+        executor.run_http_head_check("192.168.8.10", 8080)
+    assert calls == []
+    assert store.list_command_runs(session_id) == []
+
+
+def test_http_head_check_is_header_only_no_auth_and_no_redirects(tmp_path, monkeypatch):
+    store, session_id = _store(tmp_path)
+    _add_observed_http_service(store, session_id)
+    observed = []
+    monkeypatch.setattr("sf_desktop.execution.shutil.which", lambda program: "/usr/bin/curl")
+
+    def fake_runner(argv, timeout):
+        observed.append((tuple(argv), timeout))
+        return subprocess.CompletedProcess(
+            argv,
+            0,
+            stdout="HTTP/1.1 200 OK\\r\\nServer: example\\r\\n\\nSF_HTTP_STATUS:200\\nSF_REMOTE_IP:192.168.8.10\\n",
+            stderr="",
+        )
+
+    executor = CommandExecutor(
+        store, session_id,
+        scope=ScopePolicy.from_values(["192.168.8.0/24"]),
+        authorization_confirmed=True,
+        process_runner=fake_runner,
+    )
+    result = executor.run_http_head_check("192.168.8.10", 8080, scheme="http")
+
+    assert result.status == "success"
+    argv, timeout = observed[0]
+    assert argv[0] == "/usr/bin/curl"
+    assert "--head" in argv
+    assert "--max-redirs" in argv and argv[argv.index("--max-redirs") + 1] == "0"
+    assert "--noproxy" in argv and argv[argv.index("--noproxy") + 1] == "*"
+    assert "--url" in argv and argv[-1] == "http://192.168.8.10:8080/"
+    assert "--location" not in argv and "-L" not in argv
+    assert "-k" not in argv and "--insecure" not in argv
+    assert "--data" not in argv and "--user" not in argv and "--cookie" not in argv
+    assert timeout == 10.0
+    record = store.list_command_runs(session_id)[0]
+    assert record["check_id"] == "service.http-head"
+    assert record["metadata"]["response_body_downloaded"] is False
+    assert "HEAD" in record["purpose"]
+
+
+def test_https_head_keeps_certificate_validation_enabled(tmp_path, monkeypatch):
+    store, session_id = _store(tmp_path)
+    _add_observed_http_service(store, session_id, port=8443)
+    observed = []
+    monkeypatch.setattr("sf_desktop.execution.shutil.which", lambda program: "/usr/bin/curl")
+
+    def fake_runner(argv, timeout):
+        observed.append(tuple(argv))
+        return subprocess.CompletedProcess(argv, 60, stdout="", stderr="certificate verify failed")
+
+    executor = CommandExecutor(
+        store, session_id,
+        scope=ScopePolicy.from_values(["192.168.8.0/24"]),
+        authorization_confirmed=True,
+        process_runner=fake_runner,
+    )
+    result = executor.run_http_head_check("192.168.8.10", 8443, scheme="https")
+
+    assert result.status == "failed"
+    assert "certificate verify failed" in result.stderr
+    assert "--insecure" not in observed[0] and "-k" not in observed[0]
+    assert observed[0][-1] == "https://192.168.8.10:8443/"
+    assert "لا تعطل التحقق من الشهادة" in result.next_step
