@@ -12,6 +12,7 @@ from datetime import datetime
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
+    QApplication,
     QAbstractItemView,
     QCheckBox,
     QComboBox,
@@ -33,6 +34,7 @@ from sf_desktop.execution import CommandExecutor, ExecutionResult
 from sf_desktop.local_audit import collect_local_snapshot, collect_neighbor_snapshot
 from sf_desktop.nmap_xml import NmapImportError, parse_nmap_xml
 from sf_desktop.reporting import ReportError, generate_session_report
+from sf_desktop.service_playbooks import build_service_playbooks
 from sf_desktop.scope_guard import MAX_SCOPE_ADDRESSES, ScopePolicy, validate_scope_entry
 from sf_desktop.storage import SFStore, StoreError
 
@@ -451,6 +453,32 @@ class MainWindow(QMainWindow):
             "لا يُصنّف رد HTTP وحده على أنه ثغرة أو دليل على سلامة التطبيق.", "Muted"
         )
         layout.addWidget(self.verification_status)
+
+        layout.addWidget(_label("خطط التحقق الخاصة بالخدمات المرصودة", "SectionTitle"))
+        layout.addWidget(_label(
+            "هذه أوامر مقترحة مبنية على اسم الخدمة المرصود ومسار الشبكة المسجل. "
+            "لا تُنفّذ تلقائياً؛ انسخ الأمر بعد مراجعة أثره ومتطلباته وحالات فشله في التقرير.",
+            "Muted",
+        ))
+        self.service_playbook_table = _table(
+            ["الهدف / الخدمة", "طريقة التحقق", "الأمر المقترح", "النجاح المتوقع", "الحالة"],
+            max_height=260,
+        )
+        layout.addWidget(self.service_playbook_table)
+        playbook_actions = QHBoxLayout()
+        self.copy_service_playbook_button = QPushButton("نسخ الأمر المقترح المحدد")
+        self.copy_service_playbook_button.setEnabled(False)
+        self.copy_service_playbook_button.clicked.connect(self._copy_service_playbook_command)
+        playbook_actions.addWidget(self.copy_service_playbook_button)
+        playbook_actions.addStretch(1)
+        layout.addLayout(playbook_actions)
+        self.service_playbook_status = _label(
+            "لا توجد خطط تحقق بعد؛ نفّذ فحص الخدمات أولاً.", "Muted"
+        )
+        layout.addWidget(self.service_playbook_status)
+        self.service_playbook_table.itemSelectionChanged.connect(
+            self._update_service_playbook_copy_state
+        )
         return page
 
     def _build_remediation_step(self) -> QWidget:
@@ -1190,6 +1218,84 @@ class MainWindow(QMainWindow):
             index = self.verify_service_combo.findData(current)
             if index >= 0:
                 self.verify_service_combo.setCurrentIndex(index)
+        self._refresh_service_playbook_view()
+
+    def _refresh_service_playbook_view(self) -> None:
+        if (
+            not hasattr(self, "service_playbook_table")
+            or not self.store or not self.session_id
+        ):
+            return
+        self.service_playbook_table.setRowCount(0)
+        try:
+            services = self.store.list_services(self.session_id)
+            runs = self.store.list_command_runs(self.session_id)
+            plans = build_service_playbooks(services, runs)
+        except (StoreError, OSError, ValueError) as exc:
+            self.service_playbook_status.setText(f"تعذر بناء خطط التحقق: {exc}")
+            return
+
+        labels = {
+            "recommended": "مقترح — غير منفذ",
+            "blocked-context": "محجوب: بيانات المسار ناقصة",
+            "unsupported": "لا توجد خطة مخصصة",
+        }
+        for plan in plans:
+            row = self.service_playbook_table.rowCount()
+            self.service_playbook_table.insertRow(row)
+            command = plan.get("command") or "لا يوجد أمر معتمد لهذه الخدمة"
+            expected = (
+                plan.get("expected_success") or ["لا توجد نتيجة متوقعة؛ لا يوجد فحص مدعوم."]
+            )[0]
+            values = (
+                f"{plan['target']} · {plan['service']} · TCP/{plan['port']}",
+                plan.get("method", ""),
+                command,
+                expected,
+                labels.get(plan.get("status"), "حالة غير معروفة"),
+            )
+            for col, value in enumerate(values):
+                item = QTableWidgetItem(str(value))
+                if col == 2:
+                    item.setData(Qt.ItemDataRole.UserRole, plan.get("command"))
+                    item.setToolTip(
+                        "هذا أمر مقترح ولم يُنفّذ. انسخه فقط بعد مراجعة تفاصيله في التقرير."
+                    )
+                self.service_playbook_table.setItem(row, col, item)
+        if plans:
+            supported = sum(1 for item in plans if item.get("command"))
+            self.service_playbook_status.setText(
+                f"خطط خاصة بالخدمات المرصودة: {len(plans)} · "
+                f"أوامر قابلة للنسخ بعد المراجعة: {supported} · "
+                "لم يُنفّذ أي أمر من هذه القائمة."
+            )
+        else:
+            self.service_playbook_status.setText(
+                "لا توجد خدمات TCP مفتوحة من فحص مصرح لبناء خطط تحقق لها."
+            )
+        self._update_service_playbook_copy_state()
+
+    def _update_service_playbook_copy_state(self) -> None:
+        if not hasattr(self, "copy_service_playbook_button"):
+            return
+        row = self.service_playbook_table.currentRow()
+        item = self.service_playbook_table.item(row, 2) if row >= 0 else None
+        command = item.data(Qt.ItemDataRole.UserRole) if item else None
+        self.copy_service_playbook_button.setEnabled(bool(command))
+
+    def _copy_service_playbook_command(self) -> None:
+        row = self.service_playbook_table.currentRow()
+        item = self.service_playbook_table.item(row, 2) if row >= 0 else None
+        command = item.data(Qt.ItemDataRole.UserRole) if item else None
+        if not isinstance(command, str) or not command:
+            self.service_playbook_status.setText(
+                "لا يوجد أمر قابل للنسخ لهذا الصف؛ الخدمة غير مدعومة أو بيانات المسار ناقصة."
+            )
+            return
+        QApplication.clipboard().setText(command)
+        self.service_playbook_status.setText(
+            "نُسخ الأمر المقترح إلى الحافظة. لم يتم تنفيذه؛ راجع متطلباته ومخرجاته المتوقعة أولاً."
+        )
 
     def _run_http_verification(self) -> None:
         if not self._require_authorized_scope():
@@ -1411,6 +1517,7 @@ class MainWindow(QMainWindow):
         self._refresh_services_view()
         self._refresh_verification_controls()
         self._refresh_verification_view()
+        self._refresh_service_playbook_view()
         self._refresh_remediation_view()
         self._refresh_report_view()
         if self.session_id and hasattr(self, "session_summary"):
