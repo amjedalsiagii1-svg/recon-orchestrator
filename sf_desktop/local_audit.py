@@ -209,8 +209,8 @@ def parse_local_listeners(raw: str, asset_ip: str) -> list[dict[str, Any]]:
     except ValueError as exc:
         raise ValueError("عنوان الأصل المحلي غير صالح") from exc
 
-    output: list[dict[str, Any]] = []
-    seen: set[tuple[str, int]] = set()
+    bindings: dict[tuple[str, int], set[str]] = {}
+    states: dict[tuple[str, int], str] = {}
     for line in raw.splitlines()[:2000]:
         columns = line.split()
         if len(columns) < 5:
