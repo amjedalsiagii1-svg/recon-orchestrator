@@ -388,7 +388,10 @@ class CommandExecutor:
             )
             next_step = success_next
         elif status == "timeout":
-            interpretation = error or "انتهت المهلة؛ النتيجة غير مكتملة ولا تُفسر كنجاح أو فشل أمني."
+            interpretation = (
+                (error or "انتهت مهلة التنفيذ.")
+                + " النتيجة غير مكتملة ولا تُفسر كنجاح أو فشل أمني."
+            )
             next_step = failure_next
         else:
             interpretation = error or (
