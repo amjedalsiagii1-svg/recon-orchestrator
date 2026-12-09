@@ -291,6 +291,22 @@ class CommandExecutor:
             },
         )
 
+    @staticmethod
+    def _is_active_private_unicast(value: str) -> bool:
+        """Limit active targets to RFC1918 IPv4 and IPv6 ULA only."""
+        try:
+            address = ipaddress.ip_address(value)
+        except ValueError:
+            return False
+        if address.is_loopback or address.is_link_local or address.is_multicast:
+            return False
+        if isinstance(address, ipaddress.IPv4Address):
+            return any(
+                address in ipaddress.ip_network(network)
+                for network in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")
+            )
+        return address in ipaddress.ip_network("fc00::/7")
+
     def _require_authorized_target(self, target: str) -> None:
         if not self.authorization_confirmed:
             raise PermissionError("يلزم تأكيد ملكية الشبكة أو وجود تفويض صريح قبل أي فحص شبكي")
@@ -299,6 +315,11 @@ class CommandExecutor:
         check = self.scope.authorize_target(target)
         if not check.allowed:
             raise PermissionError(f"رفض النطاق: {check.reason}")
+        if not self._is_active_private_unicast(target):
+            raise PermissionError(
+                "يقتصر الفحص النشط حالياً على عناوين RFC1918 وIPv6 ULA؛ "
+                "عناوين loopback وlink-local تحتاج مساراً مستقلاً محدد الواجهة."
+            )
 
     def _require_authorized_network(self, network: str) -> None:
         if not self.authorization_confirmed:
@@ -308,6 +329,12 @@ class CommandExecutor:
         check = self.scope.authorize_network(network)
         if not check.allowed:
             raise PermissionError(f"رفض النطاق: {check.reason}")
+        requested = ipaddress.ip_network(network, strict=True)
+        if not self._is_active_private_unicast(str(requested.network_address)) or not self._is_active_private_unicast(str(requested.broadcast_address)):
+            raise PermissionError(
+                "يقتصر اكتشاف المضيفين حالياً على شبكات RFC1918 وIPv6 ULA؛ "
+                "شبكات loopback وlink-local غير مدعومة في الاكتشاف النشط."
+            )
 
     def _execute(
         self,
