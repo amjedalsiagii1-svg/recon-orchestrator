@@ -358,7 +358,7 @@ class MainWindow(QMainWindow):
         layout.addWidget(self.discovery_button)
 
         self.discovery_table = _table(
-            ["عنوان IP", "اسم المضيف", "MAC", "المصنّع", "الحالة", "مصدر الرصد"], 390
+            ["عنوان IP", "اسم المضيف", "MAC", "المصنّع", "الحالة", "مصدر الرصد"], max_height=390
         )
         layout.addWidget(self.discovery_table, 1)
         self.discovery_status = _label("لم يبدأ اكتشاف الأصول بعد.", "Muted")
@@ -412,7 +412,7 @@ class MainWindow(QMainWindow):
         layout.addWidget(self.scan_services_button)
         self.scan_services_table = _table(
             ["الهدف", "البروتوكول", "المنفذ", "الحالة", "الخدمة", "المنتج", "الإصدار", "المصدر"],
-            390,
+            max_height=390,
         )
         layout.addWidget(self.scan_services_table, 1)
         self.scan_services_status = _label(
@@ -444,7 +444,7 @@ class MainWindow(QMainWindow):
         self.verify_http_button.clicked.connect(self._run_http_verification)
         layout.addWidget(self.verify_http_button)
         self.verification_table = _table(
-            ["الهدف", "التحقق", "رمز الخروج", "التفسير", "الخطوة التالية"], 360
+            ["الهدف", "التحقق", "رمز الخروج", "التفسير", "الخطوة التالية"], max_height=360
         )
         layout.addWidget(self.verification_table, 1)
         self.verification_status = _label(
@@ -467,7 +467,7 @@ class MainWindow(QMainWindow):
         layout.addWidget(self.analyze_evidence_button)
         self.remediation_table = _table(
             ["الأصل / الخدمة", "الملاحظة", "ما تعنيه", "الإجراء المقترح", "التحقق بعد المعالجة"],
-            420,
+            max_height=420,
         )
         layout.addWidget(self.remediation_table, 1)
         self.remediation_status = _label(
