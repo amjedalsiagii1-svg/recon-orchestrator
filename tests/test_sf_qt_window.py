@@ -202,7 +202,9 @@ def test_complete_scope_first_workflow_records_outputs_and_resumes(
                 selected_row = row
                 break
         assert selected_row is not None
-        window.targets_table.selectRow(selected_row)
+        window.targets_table.item(selected_row, 0).setCheckState(
+            window_module.Qt.CheckState.Checked
+        )
         window._save_selected_targets()
         assert window.selected_targets == ["192.168.8.10"]
         assert window.scan_target_combo.currentData() == "192.168.8.10"
