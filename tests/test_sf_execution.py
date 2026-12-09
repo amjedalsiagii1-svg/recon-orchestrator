@@ -106,7 +106,7 @@ def test_timeout_is_recorded_as_incomplete_not_as_security_failure(tmp_path, mon
 def test_network_scans_require_explicit_confirmation_and_scope(tmp_path, monkeypatch):
     store, session_id = _store(tmp_path)
     calls = []
-    monkeypatch.setattr("sf_desktop.execution.shutil.which", lambda program: "/usr/bin/nmap")
+    monkeypatch.setattr("sf_desktop.execution.shutil.which", lambda program: f"/usr/bin/{program}")
 
     def fake_runner(argv, timeout):
         calls.append(tuple(argv))
@@ -152,7 +152,7 @@ def test_network_scans_require_explicit_confirmation_and_scope(tmp_path, monkeyp
 def test_host_discovery_cidr_must_be_fully_inside_scope(tmp_path, monkeypatch):
     store, session_id = _store(tmp_path)
     calls = []
-    monkeypatch.setattr("sf_desktop.execution.shutil.which", lambda program: "/usr/bin/nmap")
+    monkeypatch.setattr("sf_desktop.execution.shutil.which", lambda program: f"/usr/bin/{program}")
 
     def fake_runner(argv, timeout):
         calls.append(tuple(argv))
@@ -198,7 +198,7 @@ def test_network_executor_does_not_run_in_closed_session(tmp_path, monkeypatch):
 def test_active_scans_reject_loopback_and_link_local_even_when_in_local_scope(tmp_path, monkeypatch):
     store, session_id = _store(tmp_path)
     calls = []
-    monkeypatch.setattr("sf_desktop.execution.shutil.which", lambda program: "/usr/bin/nmap")
+    monkeypatch.setattr("sf_desktop.execution.shutil.which", lambda program: f"/usr/bin/{program}")
     policy = ScopePolicy.from_values(["127.0.0.1", "fe80::1/128", "192.168.8.0/24"])
     executor = CommandExecutor(
         store, session_id, scope=policy,
@@ -238,7 +238,7 @@ def _add_observed_http_service(store, session_id, target="192.168.8.10", port=80
 def test_http_head_check_requires_previously_observed_open_service(tmp_path, monkeypatch):
     store, session_id = _store(tmp_path)
     calls = []
-    monkeypatch.setattr("sf_desktop.execution.shutil.which", lambda program: "/usr/bin/curl")
+    monkeypatch.setattr("sf_desktop.execution.shutil.which", lambda program: f"/usr/bin/{program}")
     policy = ScopePolicy.from_values(["192.168.8.0/24"])
     executor = CommandExecutor(
         store, session_id, scope=policy, authorization_confirmed=True,
@@ -255,10 +255,14 @@ def test_http_head_check_is_header_only_no_auth_and_no_redirects(tmp_path, monke
     store, session_id = _store(tmp_path)
     _add_observed_http_service(store, session_id)
     observed = []
-    monkeypatch.setattr("sf_desktop.execution.shutil.which", lambda program: "/usr/bin/curl")
+    monkeypatch.setattr("sf_desktop.execution.shutil.which", lambda program: f"/usr/bin/{program}")
 
     def fake_runner(argv, timeout):
         observed.append((tuple(argv), timeout))
+        if "route" in argv and "get" in argv:
+            return subprocess.CompletedProcess(
+                argv, 0, stdout="192.168.8.10 dev eth0 src 192.168.8.20", stderr=""
+            )
         return subprocess.CompletedProcess(
             argv,
             0,
@@ -275,8 +279,9 @@ def test_http_head_check_is_header_only_no_auth_and_no_redirects(tmp_path, monke
     result = executor.run_http_head_check("192.168.8.10", 8080, scheme="http")
 
     assert result.status == "success"
-    argv, timeout = observed[0]
+    argv, timeout = next(item for item in observed if item[0][0] == "/usr/bin/curl")
     assert argv[0] == "/usr/bin/curl"
+    assert "--interface" in argv and argv[argv.index("--interface") + 1] == "192.168.8.20"
     assert "--head" in argv
     assert "--max-redirs" in argv and argv[argv.index("--max-redirs") + 1] == "0"
     assert "--noproxy" in argv and argv[argv.index("--noproxy") + 1] == "*"
@@ -285,8 +290,10 @@ def test_http_head_check_is_header_only_no_auth_and_no_redirects(tmp_path, monke
     assert "-k" not in argv and "--insecure" not in argv
     assert "--data" not in argv and "--user" not in argv and "--cookie" not in argv
     assert timeout == 10.0
-    record = store.list_command_runs(session_id)[0]
+    record = store.list_command_runs(session_id)[-1]
     assert record["check_id"] == "service.http-head"
+    assert record["metadata"]["egress_interface"] == "eth0"
+    assert record["metadata"]["source_ip"] == "192.168.8.20"
     assert record["metadata"]["response_body_downloaded"] is False
     assert "HEAD" in record["purpose"]
 
@@ -295,10 +302,14 @@ def test_https_head_keeps_certificate_validation_enabled(tmp_path, monkeypatch):
     store, session_id = _store(tmp_path)
     _add_observed_http_service(store, session_id, port=8443)
     observed = []
-    monkeypatch.setattr("sf_desktop.execution.shutil.which", lambda program: "/usr/bin/curl")
+    monkeypatch.setattr("sf_desktop.execution.shutil.which", lambda program: f"/usr/bin/{program}")
 
     def fake_runner(argv, timeout):
         observed.append(tuple(argv))
+        if "route" in argv and "get" in argv:
+            return subprocess.CompletedProcess(
+                argv, 0, stdout="192.168.8.10 dev eth0 src 192.168.8.20", stderr=""
+            )
         return subprocess.CompletedProcess(argv, 60, stdout="", stderr="certificate verify failed")
 
     executor = CommandExecutor(
@@ -311,8 +322,9 @@ def test_https_head_keeps_certificate_validation_enabled(tmp_path, monkeypatch):
 
     assert result.status == "failed"
     assert "certificate verify failed" in result.stderr
-    assert "--insecure" not in observed[0] and "-k" not in observed[0]
-    assert observed[0][-1] == "https://192.168.8.10:8443/"
+    curl_call = next(call for call in observed if call[0] == "/usr/bin/curl")
+    assert "--insecure" not in curl_call and "-k" not in curl_call
+    assert "--interface" in curl_call and curl_call[-1] == "https://192.168.8.10:8443/"
     assert "لا تعطل التحقق من الشهادة" in result.next_step
 
 
