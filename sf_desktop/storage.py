@@ -104,7 +104,7 @@ class SFStore:
                     session_id TEXT NOT NULL,
                     source_name TEXT NOT NULL,
                     source_type TEXT NOT NULL DEFAULT 'file'
-                        CHECK(source_type IN ('file', 'local-readonly', 'neighbor-readonly')),
+                        CHECK(source_type IN ('file', 'local-readonly', 'neighbor-readonly', 'authorized-scan')),
                     sha256 TEXT NOT NULL,
                     imported_at TEXT NOT NULL,
                     asset_count INTEGER NOT NULL,
@@ -216,7 +216,7 @@ class SFStore:
                 "SELECT sql FROM sqlite_master WHERE type='table' AND name='imports'"
             ).fetchone()
             imports_sql = str(table_info["sql"] or "") if table_info else ""
-            if "neighbor-readonly" not in imports_sql:
+            if "authorized-scan" not in imports_sql:
                 connection.execute("PRAGMA foreign_keys = OFF")
                 connection.execute(
                     """
@@ -225,7 +225,7 @@ class SFStore:
                         session_id TEXT NOT NULL,
                         source_name TEXT NOT NULL,
                         source_type TEXT NOT NULL DEFAULT 'file'
-                            CHECK(source_type IN ('file', 'local-readonly', 'neighbor-readonly')),
+                            CHECK(source_type IN ('file', 'local-readonly', 'neighbor-readonly', 'authorized-scan')),
                         sha256 TEXT NOT NULL,
                         imported_at TEXT NOT NULL,
                         asset_count INTEGER NOT NULL,
@@ -413,7 +413,7 @@ class SFStore:
         """Store previously collected inventory with explicit provenance."""
         if source_type not in {"file", "local-readonly", "neighbor-readonly"}:
             raise ValueError("نوع مصدر البيانات غير مدعوم")
-        if source_type in {"file", "neighbor-readonly"} and authorization_confirmed is not True:
+        if source_type in {"file", "neighbor-readonly", "authorized-scan"} and authorization_confirmed is not True:
             raise ValueError(
                 "يلزم تأكيد صريح بأنك تملك النطاق أو لديك تفويض مكتوب لتقييمه"
             )
@@ -553,8 +553,8 @@ class SFStore:
                     "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     (clean_id, clean_source, source_type, digest, now,
                      len(normalized_assets), len(normalized_services), skipped_host_count,
-                     1 if source_type in {"file", "neighbor-readonly"} else 0,
-                     now if source_type in {"file", "neighbor-readonly"} else None),
+                     1 if source_type in {"file", "neighbor-readonly", "authorized-scan"} else 0,
+                     now if source_type in {"file", "neighbor-readonly", "authorized-scan"} else None),
                 )
                 import_id = int(cursor.lastrowid)
                 asset_ids: dict[str, int] = {}
@@ -616,9 +616,9 @@ class SFStore:
                 "asset_count": len(normalized_assets),
                 "service_count": len(normalized_services),
                 "skipped_host_count": skipped_host_count,
-                "authorization_confirmed": source_type in {"file", "neighbor-readonly"},
+                "authorization_confirmed": source_type in {"file", "neighbor-readonly", "authorized-scan"},
                 "authorization_recorded_at": (
-                    now if source_type in {"file", "neighbor-readonly"} else None
+                    now if source_type in {"file", "neighbor-readonly", "authorized-scan"} else None
                 ),
                 "source_type": source_type,
                 "source_name": clean_source,
