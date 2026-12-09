@@ -102,6 +102,12 @@ def install_fake_executor(monkeypatch, window_module):
     def runner(argv, timeout):
         args = tuple(argv)
         calls.append(args)
+        if "route" in args and "get" in args:
+            return subprocess.CompletedProcess(
+                args, 0,
+                "192.168.8.10 dev eth0 src 192.168.8.20",
+                "",
+            )
         if "-sn" in args:
             return subprocess.CompletedProcess(args, 0, DISCOVERY_XML.decode(), "")
         if "-sT" in args:
