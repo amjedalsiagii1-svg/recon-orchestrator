@@ -182,8 +182,8 @@ def _interpret_success(check_id: str, output: str) -> str:
             )
         if check_id == "network.route-target":
             match = re.search(r"\bdev\s+([A-Za-z0-9_.:-]{1,32})", output)
-            source = re.search(r"\bsrc\s+([^\\s]+)", output)
-            via = re.search(r"\bvia\s+([^\\s]+)", output)
+            source = re.search(r"\bsrc\s+([^\s]+)", output)
+            via = re.search(r"\bvia\s+([^\s]+)", output)
             if not match:
                 return (
                     "ip route get لم يُعد واجهة خروج واضحة. أوقف SF الفحص الشبكي؛ "
@@ -395,7 +395,7 @@ class CommandExecutor:
                 f"تعذر تحديد واجهة الخروج للهدف {target}: {route.interpretation} {route.stderr}".strip()
             )
         device = re.search(r"\bdev\s+([A-Za-z0-9_.:-]{1,32})", route.stdout)
-        source = re.search(r"\bsrc\s+([^\\s]+)", route.stdout)
+        source = re.search(r"\bsrc\s+([^\s]+)", route.stdout)
         if not device:
             raise RuntimeError(
                 f"لم يُعد جدول التوجيه واجهة خروج واضحة للهدف {target}؛ أُوقف الفحص قبل الإرسال."
@@ -555,6 +555,7 @@ class CommandExecutor:
             raise PermissionError(
                 "لا يمكن التحقق من الخدمة: المنفذ TCP لم يُرصد مفتوحاً لهذا الهدف في هذه الجلسة."
             )
+        interface, source_ip, route_run_id = self._resolve_egress_interface(target)
 
         address = ipaddress.ip_address(target)
         host = f"[{address.compressed}]" if address.version == 6 else address.compressed
@@ -566,6 +567,7 @@ class CommandExecutor:
             "--silent",
             "--show-error",
             "--noproxy", "*",
+            "--interface", source_ip or interface,
             "--connect-timeout", "4",
             "--max-time", "8",
             "--max-redirs", "0",
@@ -604,6 +606,9 @@ class CommandExecutor:
                 "port": port,
                 "response_body_downloaded": False,
                 "redirects_followed": False,
+                "egress_interface": interface,
+                "source_ip": source_ip,
+                "route_lookup_run_id": route_run_id,
             },
         )
 
