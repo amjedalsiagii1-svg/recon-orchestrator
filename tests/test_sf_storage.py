@@ -157,6 +157,41 @@ def test_local_readonly_snapshot_does_not_require_network_authorization(tmp_path
     assert store.list_imports(session["id"])[0]["source_type"] == "local-readonly"
 
 
+def test_neighbor_inventory_requires_explicit_authorization_and_stores_provenance(tmp_path):
+    import hashlib
+
+    store = SFStore(tmp_path / "sf.sqlite3")
+    session = store.create_session("اكتشاف سلبي")
+    digest = hashlib.sha256(b"neighbor-cache").hexdigest()
+
+    with pytest.raises(ValueError, match="تأكيد صريح"):
+        store.import_inventory(
+            session["id"],
+            source_name="ذاكرة الجوار المحلية",
+            source_type="neighbor-readonly",
+            sha256=digest,
+            assets=[{"ip": "192.168.8.1", "state": "up"}],
+            services=[],
+            authorization_confirmed=False,
+        )
+
+    result = store.import_inventory(
+        session["id"],
+        source_name="ذاكرة الجوار المحلية",
+        source_type="neighbor-readonly",
+        sha256=digest,
+        assets=[{"ip": "192.168.8.1", "state": "up"}],
+        services=[],
+        authorization_confirmed=True,
+    )
+    assert result["authorization_confirmed"] is True
+    asset = store.list_assets(session["id"])[0]
+    assert asset["source_type"] == "neighbor-readonly"
+    record = store.list_imports(session["id"])[0]
+    assert record["authorization_confirmed"] == 1
+    assert record["authorization_recorded_at"]
+
+
 def test_local_snapshot_rejects_network_authorization_flag(tmp_path):
     import hashlib
     import pytest
