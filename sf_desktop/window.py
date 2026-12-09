@@ -973,15 +973,24 @@ class MainWindow(QMainWindow):
                 self.targets_table,
                 row,
                 (
-                    "مختار" if asset["ip"] in self.selected_targets else "",
+                    "تحديد",
                     asset.get("ip"), asset.get("hostname"), asset.get("mac"),
                     asset.get("vendor"), asset.get("state"), source,
                 ),
             )
-        for row in range(self.targets_table.rowCount()):
-            ip_item = self.targets_table.item(row, 1)
-            if ip_item and ip_item.text() in self.selected_targets:
-                self.targets_table.selectRow(row)
+            choice = QTableWidgetItem()
+            choice.setFlags(
+                choice.flags()
+                | Qt.ItemFlag.ItemIsUserCheckable
+                | Qt.ItemFlag.ItemIsEnabled
+                | Qt.ItemFlag.ItemIsSelectable
+            )
+            choice.setCheckState(
+                Qt.CheckState.Checked
+                if asset["ip"] in self.selected_targets
+                else Qt.CheckState.Unchecked
+            )
+            self.targets_table.setItem(row, 0, choice)
         self.targets_status.setText(
             f"الأصول المتاحة ضمن النطاق: {self.targets_table.rowCount()} · "
             f"الأهداف المعتمدة: {len(self.selected_targets)}"
@@ -992,9 +1001,14 @@ class MainWindow(QMainWindow):
             return
         targets = []
         policy = self._scope_policy()
-        for row in sorted({index.row() for index in self.targets_table.selectionModel().selectedRows()}):
+        for row in range(self.targets_table.rowCount()):
+            choice = self.targets_table.item(row, 0)
             item = self.targets_table.item(row, 1)
-            if not item:
+            if (
+                choice is None
+                or choice.checkState() != Qt.CheckState.Checked
+                or item is None
+            ):
                 continue
             target = item.text()
             check = policy.authorize_target(target)
