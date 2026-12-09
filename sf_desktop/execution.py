@@ -252,6 +252,7 @@ def _interpret_success(check_id: str, output: str) -> str:
             root = ET.fromstring(output)
             if root.tag != "nmaprun":
                 return "اكتمل Nmap لكن جذر XML غير معروف؛ لا تُعتمد النتائج قبل مراجعة الخرج."
+            tool_version = root.get("version") or "غير مذكور"
             hosts = root.findall("./host")
             up_hosts = [
                 item for item in hosts
@@ -265,7 +266,7 @@ def _interpret_success(check_id: str, output: str) -> str:
                         if node.get("addrtype") in {"ipv4", "ipv6"}:
                             addresses.append(node.get("addr", ""))
                 return (
-                    f"اكتمل اكتشاف Nmap وأعاد {len(up_hosts)} مضيفاً بحالة up "
+                    f"اكتمل اكتشاف Nmap {tool_version} وأعاد {len(up_hosts)} مضيفاً بحالة up "
                     f"من {len(hosts)} سجل مضيف. العناوين المرصودة: "
                     f"{'، '.join(addresses) or 'غير متاحة'}. "
                     "عدم الاستجابة لا يثبت غياب الجهاز."
@@ -290,7 +291,7 @@ def _interpret_success(check_id: str, output: str) -> str:
                         f"{service} {product} {version}".strip()
                     )
             return (
-                f"أعاد Nmap {len(up_hosts)} مضيفين بحالة up ووجد {len(open_ports)} "
+                f"أعاد Nmap {tool_version} {len(up_hosts)} مضيفين بحالة up ووجد {len(open_ports)} "
                 f"منفذاً مفتوحاً ضمن ملف المنافذ المحدد. "
                 f"الخدمات المرصودة: {'؛ '.join(open_ports) or 'لم تظهر منافذ مفتوحة في هذا الملف'}. "
                 "النتيجة محدودة بالمنافذ والطريقة والوقت المسجل في هذا الفحص."
