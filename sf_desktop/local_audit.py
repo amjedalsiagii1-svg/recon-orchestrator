@@ -74,7 +74,7 @@ def run_readonly_command(program: str, arguments: Sequence[str]) -> str:
     """Run only a fixed read-only local command, with no shell and a short timeout."""
     allowed = {
         ("ip", ("-j", "address", "show")),
-        ("ip", ("-j", "route", "show", "default")),
+        ("ip", ("-j", "route", "show", "table", "main")),
         ("ip", ("-j", "neigh", "show")),
         ("ss", ("-H", "-lntu")),
     }
@@ -307,7 +307,7 @@ def collect_local_snapshot(
         asset["hostname"] = hostname
 
     try:
-        route_output = command_runner("ip", ("-j", "route", "show", "default"))
+        route_output = command_runner("ip", ("-j", "route", "show", "table", "main"))
         gateway, default_interface = parse_default_route_json(route_output)
     except (OSError, RuntimeError, ValueError, subprocess.TimeoutExpired) as exc:
         gateway, default_interface = None, None
