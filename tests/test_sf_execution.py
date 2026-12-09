@@ -366,3 +366,36 @@ def test_route_lookup_is_recorded_and_used_for_egress_interface(tmp_path, monkey
     record = store.list_command_runs(session_id)[0]
     assert record["check_id"] == "network.route-target"
     assert record["target"] == "192.168.8.10"
+
+
+def test_network_scan_fails_closed_when_kernel_route_has_no_egress_device(
+    tmp_path, monkeypatch
+):
+    store, session_id = _store(tmp_path)
+    calls = []
+    monkeypatch.setattr(
+        "sf_desktop.execution.shutil.which",
+        lambda program: f"/usr/bin/{program}",
+    )
+
+    def fake_runner(argv, timeout):
+        calls.append(tuple(argv))
+        return subprocess.CompletedProcess(
+            argv, 2, stdout="", stderr="RTNETLINK answers: Network is unreachable"
+        )
+
+    executor = CommandExecutor(
+        store,
+        session_id,
+        scope=ScopePolicy.from_values(["192.168.8.0/24"]),
+        authorization_confirmed=True,
+        process_runner=fake_runner,
+    )
+    with pytest.raises(RuntimeError, match="تعذر تحديد واجهة الخروج"):
+        executor.run_tcp_service_scan("192.168.8.10")
+    assert len(calls) == 1
+    assert calls[0][1:] == ("route", "get", "192.168.8.10")
+    records = store.list_command_runs(session_id)
+    assert len(records) == 1
+    assert records[0]["check_id"] == "network.route-target"
+    assert records[0]["status"] == "failed"
