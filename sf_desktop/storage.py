@@ -151,12 +151,41 @@ class SFStore:
                     FOREIGN KEY(source_import_id) REFERENCES imports(id)
                 );
 
+                CREATE TABLE IF NOT EXISTS command_runs (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    session_id TEXT NOT NULL,
+                    phase_id TEXT NOT NULL CHECK(phase_id IN ('p1','p2','p3','p4','p5','p6','p7','p8')),
+                    check_id TEXT NOT NULL,
+                    title TEXT NOT NULL,
+                    target TEXT,
+                    argv_json TEXT NOT NULL,
+                    started_at TEXT NOT NULL,
+                    finished_at TEXT,
+                    timeout_seconds REAL NOT NULL CHECK(timeout_seconds > 0 AND timeout_seconds <= 180),
+                    duration_ms INTEGER NOT NULL DEFAULT 0 CHECK(duration_ms >= 0),
+                    status TEXT NOT NULL CHECK(status IN ('running','success','failed','timeout','blocked','skipped')),
+                    return_code INTEGER,
+                    stdout TEXT NOT NULL DEFAULT '',
+                    stderr TEXT NOT NULL DEFAULT '',
+                    purpose TEXT NOT NULL,
+                    expected_json TEXT NOT NULL DEFAULT '[]',
+                    interpretation TEXT NOT NULL DEFAULT '',
+                    next_step TEXT NOT NULL DEFAULT '',
+                    output_sha256 TEXT NOT NULL DEFAULT '',
+                    metadata_json TEXT NOT NULL DEFAULT '{}',
+                    FOREIGN KEY(session_id) REFERENCES sessions(id) ON DELETE CASCADE
+                );
+
                 CREATE INDEX IF NOT EXISTS idx_sf_imports_session
                     ON imports(session_id, imported_at DESC);
                 CREATE INDEX IF NOT EXISTS idx_sf_assets_session
                     ON assets(session_id, ip);
                 CREATE INDEX IF NOT EXISTS idx_sf_services_asset
                     ON services(asset_id, protocol, port);
+                CREATE INDEX IF NOT EXISTS idx_sf_command_runs_session
+                    ON command_runs(session_id, id);
+                CREATE INDEX IF NOT EXISTS idx_sf_command_runs_phase
+                    ON command_runs(session_id, phase_id, id);
                 """
             )
             # Forward-compatible additive migration for databases created by
@@ -598,6 +627,202 @@ class SFStore:
             raise StoreError(f"تعارض في بيانات الأصول والخدمات: {exc}") from exc
         except sqlite3.Error as exc:
             raise StoreError(f"تعذر حفظ الاستيراد: {exc}") from exc
+
+    def start_command_run(
+        self,
+        session_id: str,
+        *,
+        phase_id: str,
+        check_id: str,
+        title: str,
+        target: str | None,
+        argv: list[str],
+        started_at: str,
+        timeout_seconds: float,
+        purpose: str,
+        expected: list[str],
+        metadata: dict[str, Any] | None = None,
+    ) -> int:
+        """Persist a command execution record before launching the process."""
+        clean_id = self._clean_text(session_id, "معرّف الجلسة", 32)
+        phase = str(phase_id).strip().lower()
+        if phase not in {f"p{i}" for i in range(1, 9)}:
+            raise ValueError("مرحلة سجل التنفيذ غير صالحة")
+        clean_check = self._clean_text(check_id, "معرّف الفحص", 100)
+        clean_title = self._clean_text(title, "اسم الفحص", 180)
+        clean_target = (
+            self._clean_text(target, "الهدف", 255) if target is not None else None
+        )
+        clean_started = self._clean_text(started_at, "وقت البدء", 64)
+        clean_purpose = self._clean_text(purpose, "سبب التنفيذ", 2000)
+        if not isinstance(argv, list) or not argv or len(argv) > 32:
+            raise ValueError("قائمة معاملات الأمر غير صالحة")
+        clean_argv: list[str] = []
+        for part in argv:
+            if not isinstance(part, str) or not part or len(part) > 4096:
+                raise ValueError("تحتوي معاملات الأمر على قيمة غير صالحة")
+            if any(ord(ch) < 32 for ch in part):
+                raise ValueError("معامل الأمر يحتوي على محارف تحكم")
+            clean_argv.append(part)
+        if isinstance(timeout_seconds, bool) or not isinstance(timeout_seconds, (int, float)):
+            raise ValueError("مهلة الأمر يجب أن تكون رقماً")
+        timeout_value = float(timeout_seconds)
+        if not 0 < timeout_value <= 180:
+            raise ValueError("مهلة الأمر يجب أن تكون بين 0 و180 ثانية")
+        if not isinstance(expected, list) or len(expected) > 32:
+            raise ValueError("قائمة المخرجات المتوقعة غير صالحة")
+        expected_values = [
+            self._clean_text(item, "المخرج المتوقع", 1000) for item in expected
+        ]
+        metadata_value = metadata if metadata is not None else {}
+        if not isinstance(metadata_value, dict):
+            raise ValueError("بيانات سجل التنفيذ الإضافية يجب أن تكون كائناً")
+        try:
+            argv_json = json.dumps(clean_argv, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+            expected_json = json.dumps(expected_values, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+            metadata_json = json.dumps(metadata_value, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"تعذر تسلسل سجل التنفيذ: {exc}") from exc
+        if len(metadata_json.encode("utf-8")) > MAX_PAYLOAD_BYTES:
+            raise ValueError("بيانات سجل التنفيذ الإضافية تجاوزت الحد المسموح")
+
+        try:
+            with self._connect() as connection:
+                session = connection.execute(
+                    "SELECT status FROM sessions WHERE id=?", (clean_id,)
+                ).fetchone()
+                if session is None:
+                    raise StoreError("الجلسة المطلوبة غير موجودة")
+                if session["status"] != "open":
+                    raise StoreError("لا يمكن تنفيذ أو تسجيل فحص في جلسة مغلقة")
+                count = connection.execute(
+                    "SELECT COUNT(*) AS n FROM command_runs WHERE session_id=?",
+                    (clean_id,),
+                ).fetchone()["n"]
+                if int(count) >= 1000:
+                    raise StoreError("وصلت الجلسة إلى الحد الأقصى لسجلات التنفيذ (1000)")
+                cursor = connection.execute(
+                    """
+                    INSERT INTO command_runs(
+                        session_id, phase_id, check_id, title, target, argv_json,
+                        started_at, timeout_seconds, status, purpose,
+                        expected_json, metadata_json
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'running', ?, ?, ?)
+                    """,
+                    (
+                        clean_id, phase, clean_check, clean_title, clean_target,
+                        argv_json, clean_started, timeout_value, clean_purpose,
+                        expected_json, metadata_json,
+                    ),
+                )
+                connection.execute(
+                    "UPDATE sessions SET updated_at=? WHERE id=?",
+                    (_now(), clean_id),
+                )
+                if cursor.lastrowid is None:
+                    raise StoreError("تعذر إنشاء سجل التنفيذ")
+                return int(cursor.lastrowid)
+        except sqlite3.Error as exc:
+            raise StoreError(f"تعذر بدء سجل التنفيذ: {exc}") from exc
+
+    def finish_command_run(
+        self,
+        run_id: int,
+        *,
+        status: str,
+        finished_at: str,
+        duration_ms: int,
+        return_code: int | None,
+        stdout: str,
+        stderr: str,
+        output_sha256: str,
+        interpretation: str,
+        next_step: str,
+    ) -> None:
+        """Finalize a previously persisted command record exactly once."""
+        import re
+
+        if isinstance(run_id, bool) or not isinstance(run_id, int) or run_id < 1:
+            raise ValueError("معرّف سجل التنفيذ غير صالح")
+        if status not in {"success", "failed", "timeout", "blocked", "skipped"}:
+            raise ValueError("حالة سجل التنفيذ غير صالحة")
+        clean_finished = self._clean_text(finished_at, "وقت الانتهاء", 64)
+        if isinstance(duration_ms, bool) or not isinstance(duration_ms, int) or duration_ms < 0:
+            raise ValueError("مدة التنفيذ غير صالحة")
+        if return_code is not None and (
+            isinstance(return_code, bool) or not isinstance(return_code, int)
+        ):
+            raise ValueError("رمز الخروج غير صالح")
+        if not isinstance(stdout, str) or not isinstance(stderr, str):
+            raise ValueError("مخرجات التنفيذ يجب أن تكون نصوصاً")
+        if len((stdout + stderr).encode("utf-8", errors="replace")) > 512 * 1024:
+            raise ValueError("مخرجات التنفيذ تجاوزت الحد المسموح")
+        digest = (output_sha256 or "").lower()
+        if not re.fullmatch(r"[a-f0-9]{64}", digest):
+            raise ValueError("بصمة مخرجات التنفيذ غير صالحة")
+        clean_interpretation = self._clean_text(interpretation, "تفسير النتيجة", 4000)
+        clean_next = self._clean_text(next_step, "الخطوة التالية", 2000)
+        try:
+            with self._connect() as connection:
+                row = connection.execute(
+                    "SELECT session_id, status FROM command_runs WHERE id=?",
+                    (run_id,),
+                ).fetchone()
+                if row is None:
+                    raise StoreError("سجل التنفيذ المطلوب غير موجود")
+                if row["status"] != "running":
+                    raise StoreError("تم إنهاء سجل التنفيذ مسبقاً ولا يمكن تغييره")
+                connection.execute(
+                    """
+                    UPDATE command_runs SET
+                        finished_at=?, duration_ms=?, status=?, return_code=?,
+                        stdout=?, stderr=?, interpretation=?, next_step=?, output_sha256=?
+                    WHERE id=? AND status='running'
+                    """,
+                    (
+                        clean_finished, duration_ms, status, return_code,
+                        stdout, stderr, clean_interpretation, clean_next, digest, run_id,
+                    ),
+                )
+                connection.execute(
+                    "UPDATE sessions SET updated_at=? WHERE id=?",
+                    (_now(), row["session_id"]),
+                )
+        except sqlite3.Error as exc:
+            raise StoreError(f"تعذر إنهاء سجل التنفيذ: {exc}") from exc
+
+    def list_command_runs(self, session_id: str) -> list[dict[str, Any]]:
+        clean_id = self._clean_text(session_id, "معرّف الجلسة", 32)
+        try:
+            with self._connect() as connection:
+                rows = connection.execute(
+                    """
+                    SELECT id, session_id, phase_id, check_id, title, target, argv_json,
+                           started_at, finished_at, timeout_seconds, duration_ms, status,
+                           return_code, stdout, stderr, purpose, expected_json,
+                           interpretation, next_step, output_sha256, metadata_json
+                    FROM command_runs
+                    WHERE session_id=?
+                    ORDER BY id
+                    """,
+                    (clean_id,),
+                ).fetchall()
+            result: list[dict[str, Any]] = []
+            for row in rows:
+                item = dict(row)
+                for column, key, fallback in (
+                    ("argv_json", "argv", []),
+                    ("expected_json", "expected", []),
+                    ("metadata_json", "metadata", {}),
+                ):
+                    try:
+                        item[key] = json.loads(item.pop(column))
+                    except (TypeError, json.JSONDecodeError):
+                        item[key] = fallback
+                result.append(item)
+            return result
+        except sqlite3.Error as exc:
+            raise StoreError(f"تعذر قراءة سجل التنفيذ: {exc}") from exc
 
     def list_assets(self, session_id: str) -> list[dict[str, Any]]:
         clean_id = self._clean_text(session_id, "معرّف الجلسة", 32)
