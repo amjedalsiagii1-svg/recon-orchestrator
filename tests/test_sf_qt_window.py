@@ -17,7 +17,7 @@ def qapp():
     yield application
 
 
-def local_snapshot():
+def local_snapshot(command_runner=None):
     return LocalAuditSnapshot(
         collected_at="2026-12-10T00:00:00+00:00",
         hostname="kali-test",
