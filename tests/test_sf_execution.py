@@ -180,3 +180,21 @@ def test_network_executor_does_not_run_in_closed_session(tmp_path, monkeypatch):
     with pytest.raises(Exception, match="مغلقة"):
         executor.run_local("network.listeners")
     assert calls == []
+
+
+def test_active_scans_reject_loopback_and_link_local_even_when_in_local_scope(tmp_path, monkeypatch):
+    store, session_id = _store(tmp_path)
+    calls = []
+    monkeypatch.setattr("sf_desktop.execution.shutil.which", lambda program: "/usr/bin/nmap")
+    policy = ScopePolicy.from_values(["127.0.0.1", "fe80::1/128", "192.168.8.0/24"])
+    executor = CommandExecutor(
+        store, session_id, scope=policy,
+        authorization_confirmed=True,
+        process_runner=lambda argv, timeout: calls.append(tuple(argv)),
+    )
+    with pytest.raises(PermissionError, match="RFC1918"):
+        executor.run_tcp_service_scan("127.0.0.1")
+    with pytest.raises(PermissionError, match="RFC1918"):
+        executor.run_tcp_service_scan("fe80::1")
+    assert calls == []
+    assert store.list_command_runs(session_id) == []
