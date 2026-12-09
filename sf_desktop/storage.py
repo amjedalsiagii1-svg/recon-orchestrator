@@ -327,14 +327,14 @@ class SFStore:
         source_type: str = "file",
     ) -> dict[str, Any]:
         """Store previously collected inventory with explicit provenance."""
-        if source_type not in {"file", "local-readonly"}:
+        if source_type not in {"file", "local-readonly", "neighbor-readonly"}:
             raise ValueError("نوع مصدر البيانات غير مدعوم")
-        if source_type == "file" and authorization_confirmed is not True:
+        if source_type in {"file", "neighbor-readonly"} and authorization_confirmed is not True:
             raise ValueError(
                 "يلزم تأكيد صريح بأنك تملك النطاق أو لديك تفويض مكتوب لتقييمه"
             )
         if source_type == "local-readonly" and authorization_confirmed:
-            raise ValueError("التحليل المحلي لا يستخدم تأكيد تفويض شبكة")
+            raise ValueError("التحليل المحلي للجهاز الحالي لا يستخدم تأكيد تفويض شبكة")
         import ipaddress
         import re
 
@@ -371,11 +371,11 @@ class SFStore:
                 ip_value = str(parsed_ip)
             except ValueError as exc:
                 raise ValueError("يحتوي الاستيراد على عنوان IP غير صالح") from exc
-            if source_type == "local-readonly" and not (
+            if source_type in {"local-readonly", "neighbor-readonly"} and not (
                 parsed_ip.is_loopback or parsed_ip.is_link_local
                 or (parsed_ip.is_private and not parsed_ip.is_global)
             ):
-                raise ValueError("التحليل المحلي لا يقبل إلا عناوين الجهاز المحلية أو الخاصة")
+                raise ValueError("المصادر المحلية لا تقبل إلا عناوين محلية أو خاصة")
             mac = optional_text(item.get("mac"), "MAC", 17)
             if mac and not re.fullmatch(r"(?:[0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}", mac):
                 raise ValueError("عنوان MAC غير صالح")
@@ -469,7 +469,8 @@ class SFStore:
                     "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     (clean_id, clean_source, source_type, digest, now,
                      len(normalized_assets), len(normalized_services), skipped_host_count,
-                     1 if source_type == "file" else 0, now if source_type == "file" else None),
+                     1 if source_type in {"file", "neighbor-readonly"} else 0,
+                     now if source_type in {"file", "neighbor-readonly"} else None),
                 )
                 import_id = int(cursor.lastrowid)
                 asset_ids: dict[str, int] = {}
@@ -531,8 +532,10 @@ class SFStore:
                 "asset_count": len(normalized_assets),
                 "service_count": len(normalized_services),
                 "skipped_host_count": skipped_host_count,
-                "authorization_confirmed": source_type == "file",
-                "authorization_recorded_at": now if source_type == "file" else None,
+                "authorization_confirmed": source_type in {"file", "neighbor-readonly"},
+                "authorization_recorded_at": (
+                    now if source_type in {"file", "neighbor-readonly"} else None
+                ),
                 "source_type": source_type,
                 "source_name": clean_source,
             }
