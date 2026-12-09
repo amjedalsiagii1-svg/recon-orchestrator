@@ -811,6 +811,7 @@ class MainWindow(QMainWindow):
                         payload={
                             "status": "planned",
                             "classification": review["classification"],
+                            "recommended_action": review["action"],
                             "port": review["port"],
                             "protocol": review["protocol"],
                         },
