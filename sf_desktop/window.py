@@ -29,6 +29,7 @@ from PySide6.QtWidgets import (
 )
 
 from sf_desktop.advisor import review_local_services
+from sf_desktop.environment import PROJECT_ROOT
 from sf_desktop.local_audit import collect_local_snapshot, collect_neighbor_snapshot
 from sf_desktop.reporting import ReportError, generate_session_report
 from sf_desktop.scope_guard import validate_scope_entry
@@ -593,6 +594,7 @@ class MainWindow(QMainWindow):
                 f"الأجهزة الموجودة في الذاكرة المحلية: {len(devices)}. "
                 + ("هذه اللقطة محفوظة مسبقاً." if result["duplicate"] else "تم حفظ المصدر والتفويض.")
             )
+            self._refresh_neighbor_view()
             self._refresh_services_view()
         except (OSError, RuntimeError, ValueError, StoreError) as exc:
             QMessageBox.warning(self, "تعذر قراءة جدول الأجهزة", str(exc))
@@ -764,6 +766,7 @@ class MainWindow(QMainWindow):
                     confidence=0.9,
                     payload={"verification_status": "observed-locally", "service_count": 0},
                 )
+            self._refresh_risk_view()
             self.risk_status.setText(
                 f"اكتملت مراجعة {len(self.local_reviews)} خدمة محلية. "
                 "النتائج إعدادات تستحق المراجعة وليست ثغرات مؤكدة."
@@ -790,6 +793,7 @@ class MainWindow(QMainWindow):
                         title=title, detail=detail, confidence=0.9,
                         payload={"status": "reviewed-no-items"},
                     )
+                self._refresh_remediation_view()
                 self.remediation_status.setText("اكتملت مراجعة المعالجة؛ لا توجد عناصر مستخلصة من الخدمات المرصودة.")
                 return
 
@@ -811,6 +815,7 @@ class MainWindow(QMainWindow):
                             "protocol": review["protocol"],
                         },
                     )
+            self._refresh_remediation_view()
             self.remediation_status.setText(f"تم حفظ {len(reviews)} بنداً في خطة المعالجة.")
         except (OSError, ValueError, StoreError) as exc:
             QMessageBox.warning(self, "تعذر حفظ خطة المعالجة", str(exc))
@@ -861,7 +866,6 @@ class MainWindow(QMainWindow):
         report_detail = "أنشئ التقرير في الخطوة السابعة."
         try:
             if self.session_id:
-                from sf_desktop.environment import PROJECT_ROOT
                 report = PROJECT_ROOT / "reports" / "output" / f"SF-{self.session_id}.html"
                 if report.is_file() and not report.is_symlink():
                     html_text = report.read_text(encoding="utf-8")
@@ -887,13 +891,99 @@ class MainWindow(QMainWindow):
             "أي بند ناقص يظهر بوضوح ولا يتحول تلقائياً إلى نتيجة أمنية."
         )
 
+    def _session_evidence(self) -> list[dict]:
+        if not self.store or not self.session_id:
+            return []
+        try:
+            return self.store.list_evidence(self.session_id)
+        except (StoreError, OSError):
+            return []
+
     def _refresh_all(self) -> None:
         self._load_scope_values()
         self._refresh_scope_view()
         self._refresh_neighbor_view()
         self._refresh_services_view()
+        self._refresh_environment_view()
+        self._refresh_risk_view()
+        self._refresh_remediation_view()
+        self._refresh_report_view()
         if self.session_id:
             self.session_summary.setText(f"الجلسة الحالية: {self.session_id}")
+
+    def _refresh_environment_view(self) -> None:
+        if not hasattr(self, "environment_summary"):
+            return
+        records = [
+            item for item in self._session_evidence()
+            if item.get("source") == "workflow"
+            and str(item.get("title", "")).startswith("تصنيف بيئة الشبكة:")
+        ]
+        if records:
+            latest = records[-1]
+            self.environment_summary.setText(latest["detail"])
+            self.environment_status.setText("تم استعادة ملخص بيئة الشبكة من الجلسة المحفوظة.")
+        elif not self.session_id:
+            self.environment_summary.setText("بعد بدء التقييم ستظهر هنا معلومات الاتصال التي قرأها SF من جهازك.")
+
+    def _refresh_risk_view(self) -> None:
+        if not hasattr(self, "risk_table"):
+            return
+        self.risk_table.setRowCount(0)
+        records = [
+            item for item in self._session_evidence()
+            if item.get("source") == "local-review"
+        ]
+        for record in records:
+            payload = record.get("payload") or {}
+            if payload.get("service_count") == 0:
+                self.risk_status.setText("اكتملت المراجعة؛ لم تُرصد خدمات محلية مستمعة وقت الجمع.")
+                continue
+            row = self.risk_table.rowCount()
+            self.risk_table.insertRow(row)
+            values = (
+                f"{payload.get('port', '—')}/{payload.get('protocol', '—')}",
+                payload.get("classification", "مراجعة"),
+                payload.get("addresses", "غير متاح"),
+                record.get("detail", ""),
+                payload.get("recommended_action", ""),
+            )
+            for col, value in enumerate(values):
+                self.risk_table.setItem(row, col, QTableWidgetItem(str(value)))
+
+    def _refresh_remediation_view(self) -> None:
+        if not hasattr(self, "remediation_table"):
+            return
+        self.remediation_table.setRowCount(0)
+        records = [
+            item for item in self._session_evidence()
+            if item.get("source") == "remediation-plan"
+        ]
+        for record in records:
+            payload = record.get("payload") or {}
+            if payload.get("status") == "reviewed-no-items":
+                self.remediation_status.setText("اكتملت مراجعة المعالجة؛ لا توجد عناصر مستخلصة من الخدمات المرصودة.")
+                continue
+            row = self.remediation_table.rowCount()
+            self.remediation_table.insertRow(row)
+            detail = record.get("detail", "")
+            action = detail.split("الإجراء المقترح: ", 1)[-1] if "الإجراء المقترح: " in detail else detail
+            values = (record.get("title", ""), detail, action)
+            for col, value in enumerate(values):
+                self.remediation_table.setItem(row, col, QTableWidgetItem(str(value)))
+
+    def _refresh_report_view(self) -> None:
+        if not hasattr(self, "report_status"):
+            return
+        if not self.session_id:
+            self.report_status.setText("لم يبدأ تقييم بعد.")
+            self.report_path_label.clear()
+            return
+        report = PROJECT_ROOT / "reports" / "output" / f"SF-{self.session_id}.html"
+        if report.is_file() and not report.is_symlink():
+            self.report_path = str(report)
+            self.report_status.setText("يوجد تقرير محفوظ لهذه الجلسة؛ سيُحدّث في المكان نفسه.")
+            self.report_path_label.setText(f"المسار: {report}")
 
     def _refresh_neighbor_view(self) -> None:
         if not hasattr(self, "neighbor_table"):
