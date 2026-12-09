@@ -9,6 +9,7 @@ from __future__ import annotations
 import html
 import json
 import os
+import shlex
 import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
@@ -36,6 +37,7 @@ def _render(
     assets: list[dict[str, Any]],
     services: list[dict[str, Any]],
     imports: list[dict[str, Any]],
+    command_runs: list[dict[str, Any]],
 ) -> str:
     rows: list[str] = []
     for index, item in enumerate(evidence, start=1):
@@ -123,6 +125,61 @@ def _render(
         and (item.get("payload") or {}).get("status") == "planned"
     ) or "<tr><td colspan='3' class='empty'>لم تُحفظ بنود معالجة لهذه الجلسة بعد.</td></tr>"
 
+    status_labels = {
+        "running": "جارٍ التنفيذ / لم يُحسم",
+        "success": "اكتمل الأمر",
+        "failed": "فشل التنفيذ",
+        "timeout": "انتهت المهلة / نتيجة غير مكتملة",
+        "blocked": "ممنوع بسياسة النطاق",
+        "skipped": "تم تخطيه",
+    }
+    execution_blocks: list[str] = []
+    for run in command_runs:
+        argv = run.get("argv") if isinstance(run.get("argv"), list) else []
+        command_text = shlex.join(str(part) for part in argv)
+        expected_items = run.get("expected") if isinstance(run.get("expected"), list) else []
+        expected_html = "".join(f"<li>{_e(item)}</li>" for item in expected_items)
+        if not expected_html:
+            expected_html = "<li>لم تُسجل نتيجة متوقعة لهذا الأمر.</li>"
+        metadata = json.dumps(
+            run.get("metadata") or {}, ensure_ascii=False, indent=2, sort_keys=True
+        )
+        stdout = run.get("stdout") or "لم يُسجل خرج قياسي."
+        stderr = run.get("stderr") or "لا يوجد خرج خطأ مسجل."
+        run_status = str(run.get("status", "running"))
+        status_label = status_labels.get(run_status, "حالة غير معروفة")
+        execution_blocks.append(
+            "<article class='execution-card'>"
+            "<div class='execution-head'>"
+            f"<strong>#{_e(run.get('id'))} · {_e(run.get('title'))}</strong>"
+            f"<span class='execution-status status-{_e(run_status)}'>{_e(status_label)}</span>"
+            "</div>"
+            "<div class='execution-meta'>"
+            f"<span>المرحلة: {_e(run.get('phase_id'))}</span>"
+            f"<span>المعرّف: {_e(run.get('check_id'))}</span>"
+            f"<span>الهدف: {_e(run.get('target'))}</span>"
+            f"<span>رمز الخروج: {_e(run.get('return_code'))}</span>"
+            f"<span>المدة: {_e(run.get('duration_ms'))} ms</span>"
+            f"<span>وقت البدء: {_e(run.get('started_at'))}</span>"
+            "</div>"
+            "<h3>الأمر الفعلي</h3>"
+            f"<pre class='command'>{_e(command_text)}</pre>"
+            f"<p><strong>سبب التنفيذ:</strong> {_e(run.get('purpose'))}</p>"
+            f"<h3>المخرجات المتوقعة</h3><ul>{expected_html}</ul>"
+            f"<h3>تفسير النتيجة</h3><p>{_e(run.get('interpretation'))}</p>"
+            "<div class='output-grid'>"
+            f"<div><h3>stdout</h3><pre>{_e(stdout)}</pre></div>"
+            f"<div><h3>stderr</h3><pre>{_e(stderr)}</pre></div>"
+            "</div>"
+            f"<h3>الخطوة التالية</h3><p>{_e(run.get('next_step'))}</p>"
+            f"<details><summary>بيانات المصدر والبصمة</summary><pre>{_e(metadata)}</pre>"
+            f"<p>SHA-256 للخرج قبل تنقيح الأسرار: <code>{_e(run.get('output_sha256'))}</code></p>"
+            "</details></article>"
+        )
+    execution_body = "".join(execution_blocks) or (
+        "<p class='empty'>لم تُنفذ أوامر مسجلة في هذه الجلسة. "
+        "لا يعرض هذا التقرير أوامر افتراضية على أنها نُفذت.</p>"
+    )
 
     return f"""<!doctype html>
 <html lang="ar" dir="rtl">
@@ -156,6 +213,18 @@ th,td {{ text-align:right; vertical-align:top; padding:12px; border-bottom:1px s
 th {{ color:var(--accent); background:#0c1727; }}
 .empty {{ text-align:center; color:var(--muted); padding:28px; }}
 .confidence {{ color:var(--accent); font-weight:800; }}
+.execution-card {{ border:1px solid var(--line); border-radius:12px; padding:16px; margin:14px 0; background:#0c1727; break-inside:avoid; }}
+.execution-head {{ display:flex; flex-wrap:wrap; justify-content:space-between; gap:10px; }}
+.execution-status {{ border-radius:8px; padding:3px 9px; font-weight:700; }}
+.status-success {{ color:#8ee4d5; background:#173b43; }}
+.status-failed,.status-timeout {{ color:#ffd0c9; background:#512522; }}
+.status-running,.status-blocked,.status-skipped {{ color:#f3d28d; background:#3d321d; }}
+.execution-meta {{ display:flex; flex-wrap:wrap; gap:8px 18px; color:var(--muted); font-size:12px; margin:10px 0; }}
+.command {{ color:#9de6c0; border:1px solid #286c55; }}
+.output-grid {{ display:grid; grid-template-columns:repeat(auto-fit,minmax(260px,1fr)); gap:12px; }}
+.output-grid pre {{ max-height:360px; overflow:auto; }}
+.execution-card h3 {{ font-size:14px; margin:14px 0 6px; color:#b9c9dc; }}
+.execution-card p,.execution-card li {{ overflow-wrap:anywhere; }}
 .payload-row td {{ padding-top:0; }}
 summary {{ cursor:pointer; color:var(--muted); }}
 pre {{ white-space:pre-wrap; overflow-wrap:anywhere; background:#09111e;
@@ -209,6 +278,11 @@ footer {{ color:var(--muted); text-align:center; font-size:12px; padding:18px; }
     <thead><tr><th>المصدر</th><th>التاريخ</th><th>نوع المصدر</th><th>الأصول</th><th>الخدمات</th><th>المستبعدة</th><th>تأكيد التفويض</th><th>وقت التأكيد</th><th>SHA-256</th></tr></thead>
     <tbody>{import_rows}</tbody>
   </table>
+</section>
+<section class="panel">
+  <h2>سجل تنفيذ الفحوص والأوامر</h2>
+  <p class="muted">هذا السجل يوضح ما نفّذه SF فعلياً داخل هذه الجلسة. نجاح رمز العملية (exit code 0) يعني اكتمال الأمر تقنياً فقط، ولا يعني أن الهدف آمن. المخرجات المعروضة منقحة من القيم الحساسة الشائعة.</p>
+  {execution_body}
 </section>
 <section class="panel">
   <h2>النطاق المعتمد</h2>
@@ -266,6 +340,7 @@ def generate_session_report(
         assets = store.list_assets(session_id)
         services = store.list_services(session_id)
         imports = store.list_imports(session_id)
+        command_runs = store.list_command_runs(session_id)
     except StoreError as exc:
         raise ReportError(str(exc)) from exc
 
@@ -273,7 +348,7 @@ def generate_session_report(
         raise ReportError(
             f"عدد الأدلة يتجاوز الحد الآمن للتقرير ({MAX_REPORT_EVIDENCE})"
         )
-    if len(assets) > 256 or len(services) > 5000 or len(imports) > 100:
+    if len(assets) > 256 or len(services) > 5000 or len(imports) > 100 or len(command_runs) > 1000:
         raise ReportError("حجم سجل الأصول أو الخدمات أو الاستيرادات يتجاوز الحد الآمن للتقرير")
 
     destination = Path(output_dir) if output_dir is not None else (
@@ -304,7 +379,7 @@ def generate_session_report(
         )
         temporary_path = Path(temp_name)
         with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
-            handle.write(_render(session, evidence, assets, services, imports))
+            handle.write(_render(session, evidence, assets, services, imports, command_runs))
             handle.flush()
             os.fsync(handle.fileno())
         os.replace(temporary_path, final_path)
