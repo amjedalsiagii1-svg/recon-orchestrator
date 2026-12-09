@@ -48,7 +48,18 @@ class LocalAuditSnapshot:
         payload.pop("collected_at", None)
         payload["interfaces"] = sorted(
             (
-                {**item, "addresses": sorted(item.get("addresses", []))}
+                {
+                    **item,
+                    "addresses": sorted(item.get("addresses", [])),
+                    "address_details": sorted(
+                        item.get("address_details", []),
+                        key=lambda entry: (
+                            entry.get("address", ""),
+                            entry.get("prefixlen", -1),
+                            entry.get("scope", ""),
+                        ),
+                    ),
+                }
                 for item in payload["interfaces"]
             ),
             key=lambda item: item.get("name", ""),
@@ -149,6 +160,7 @@ def parse_ip_address_json(raw: str) -> tuple[list[dict[str, Any]], list[dict[str
             mac = None
         operstate = _safe_text(node.get("operstate"), 20) or "UNKNOWN"
         addresses: list[str] = []
+        address_details: list[dict[str, Any]] = []
         address_info = node.get("addr_info", [])
         if not isinstance(address_info, list):
             address_info = []
@@ -164,6 +176,25 @@ def parse_ip_address_json(raw: str) -> tuple[list[dict[str, Any]], list[dict[str
                 continue
             if _is_local_address(normalized):
                 addresses.append(normalized)
+                raw_prefix = info.get("prefixlen")
+                prefixlen: int | None = None
+                maximum_prefix = 32 if ipaddress.ip_address(normalized).version == 4 else 128
+                if isinstance(raw_prefix, int) and not isinstance(raw_prefix, bool) and 0 <= raw_prefix <= maximum_prefix:
+                    prefixlen = raw_prefix
+                network = None
+                if prefixlen is not None:
+                    try:
+                        network = str(ipaddress.ip_interface(f"{normalized}/{prefixlen}").network)
+                    except ValueError:
+                        prefixlen = None
+                address_details.append({
+                    "address": normalized,
+                    "prefixlen": prefixlen,
+                    "network": network,
+                    "family": _safe_text(info.get("family"), 8),
+                    "scope": _safe_text(info.get("scope"), 20),
+                    "label": _safe_text(info.get("label"), 32),
+                })
                 if normalized not in seen_ips:
                     assets.append({
                         "ip": normalized,
@@ -178,6 +209,7 @@ def parse_ip_address_json(raw: str) -> tuple[list[dict[str, Any]], list[dict[str
             "state": operstate,
             "mac": mac.lower() if mac else None,
             "addresses": addresses,
+            "address_details": address_details,
         })
     return interfaces, assets
 
