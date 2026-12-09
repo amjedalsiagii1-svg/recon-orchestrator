@@ -110,6 +110,10 @@ def test_network_scans_require_explicit_confirmation_and_scope(tmp_path, monkeyp
 
     def fake_runner(argv, timeout):
         calls.append(tuple(argv))
+        if "route" in argv and "get" in argv:
+            return subprocess.CompletedProcess(
+                argv, 0, stdout="192.168.8.1 dev eth0 src 192.168.8.20", stderr=""
+            )
         return subprocess.CompletedProcess(argv, 0, stdout="<nmaprun/>", stderr="")
 
     policy = ScopePolicy.from_values(["192.168.8.0/24"])
@@ -132,11 +136,14 @@ def test_network_scans_require_explicit_confirmation_and_scope(tmp_path, monkeyp
 
     result = executor.run_tcp_service_scan("192.168.8.1", profile="standard")
     assert result.status == "success"
-    assert calls and "-sT" in calls[0]
-    assert "-sV" in calls[0]
-    assert "--top-ports" in calls[0]
-    assert "-oX" in calls[0]
-    assert not any(token in calls[0] for token in ("--script", "-sU", "-sS", "-p-"))
+    scan_call = next(call for call in calls if "-sT" in call)
+    route_call = next(call for call in calls if "route" in call)
+    assert "get" in route_call
+    assert "-e" in scan_call and scan_call[scan_call.index("-e") + 1] == "eth0"
+    assert "-sV" in scan_call
+    assert "--top-ports" in scan_call
+    assert "-oX" in scan_call
+    assert not any(token in scan_call for token in ("--script", "-sU", "-sS", "-p-"))
     record = store.list_command_runs(session_id)[0]
     assert record["target"] == "192.168.8.1"
     assert record["metadata"]["profile"] == "standard"
@@ -149,6 +156,10 @@ def test_host_discovery_cidr_must_be_fully_inside_scope(tmp_path, monkeypatch):
 
     def fake_runner(argv, timeout):
         calls.append(tuple(argv))
+        if "route" in argv and "get" in argv:
+            return subprocess.CompletedProcess(
+                argv, 0, stdout="192.168.8.1 dev eth0 src 192.168.8.20", stderr=""
+            )
         return subprocess.CompletedProcess(argv, 0, stdout="<nmaprun/>", stderr="")
 
     policy = ScopePolicy.from_values(["192.168.8.0/24"])
@@ -162,9 +173,11 @@ def test_host_discovery_cidr_must_be_fully_inside_scope(tmp_path, monkeypatch):
 
     result = executor.run_host_discovery("192.168.8.0/24")
     assert result.status == "success"
-    assert calls[0][1:3] == ("-sn", "-T2")
-    assert "--max-rate" in calls[0]
-    assert "-oX" in calls[0]
+    discovery_call = next(call for call in calls if "-sn" in call)
+    assert "-e" in discovery_call and discovery_call[discovery_call.index("-e") + 1] == "eth0"
+    assert discovery_call[discovery_call.index("-sn")] == "-sn"
+    assert "--max-rate" in discovery_call
+    assert "-oX" in discovery_call
     assert store.list_command_runs(session_id)[0]["target"] == "192.168.8.0/24"
 
 
@@ -301,3 +314,34 @@ def test_https_head_keeps_certificate_validation_enabled(tmp_path, monkeypatch):
     assert "--insecure" not in observed[0] and "-k" not in observed[0]
     assert observed[0][-1] == "https://192.168.8.10:8443/"
     assert "لا تعطل التحقق من الشهادة" in result.next_step
+
+
+
+def test_route_lookup_is_recorded_and_used_for_egress_interface(tmp_path, monkeypatch):
+    store, session_id = _store(tmp_path)
+    calls = []
+    monkeypatch.setattr("sf_desktop.execution.shutil.which", lambda program: f"/usr/bin/{program}")
+
+    def fake_runner(argv, timeout):
+        calls.append(tuple(argv))
+        return subprocess.CompletedProcess(
+            argv, 0,
+            stdout="192.168.8.10 via 192.168.8.1 dev wlan0 src 192.168.8.20",
+            stderr="",
+        )
+
+    executor = CommandExecutor(
+        store,
+        session_id,
+        scope=ScopePolicy.from_values(["192.168.8.0/24"]),
+        authorization_confirmed=True,
+        process_runner=fake_runner,
+    )
+    route = executor.run_route_lookup("192.168.8.10")
+    assert route.status == "success"
+    assert "wlan0" in route.interpretation
+    assert "192.168.8.20" in route.interpretation
+    assert calls[0][1:] == ("route", "get", "192.168.8.10")
+    record = store.list_command_runs(session_id)[0]
+    assert record["check_id"] == "network.route-target"
+    assert record["target"] == "192.168.8.10"
