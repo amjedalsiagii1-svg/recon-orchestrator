@@ -890,9 +890,38 @@ class MainWindow(QMainWindow):
     def _refresh_all(self) -> None:
         self._load_scope_values()
         self._refresh_scope_view()
+        self._refresh_neighbor_view()
         self._refresh_services_view()
         if self.session_id:
             self.session_summary.setText(f"الجلسة الحالية: {self.session_id}")
+
+    def _refresh_neighbor_view(self) -> None:
+        if not hasattr(self, "neighbor_table"):
+            return
+        self.neighbor_table.setRowCount(0)
+        if not self.store or not self.session_id:
+            return
+        try:
+            devices = [
+                item for item in self.store.list_assets(self.session_id)
+                if item.get("source_type") == "neighbor-readonly"
+            ]
+        except (StoreError, OSError):
+            return
+        for device in devices:
+            row = self.neighbor_table.rowCount()
+            self.neighbor_table.insertRow(row)
+            values = (
+                device["ip"],
+                device.get("mac") or "غير متاح",
+                "نشط حسب الذاكرة المحلية" if device.get("state") == "up" else "حالة غير مؤكدة",
+            )
+            for col, value in enumerate(values):
+                self.neighbor_table.setItem(row, col, QTableWidgetItem(str(value)))
+        if devices:
+            self.neighbor_status.setText(
+                f"الأجهزة المحفوظة من الذاكرة المحلية في هذه الجلسة: {len(devices)}."
+            )
 
     def _go_step(self, index: int) -> None:
         if not 0 <= index < len(STEPS):
