@@ -46,6 +46,7 @@ class ImportedService:
     product: str | None
     version: str | None
     extra_info: str | None
+    cpes: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -183,6 +184,15 @@ def parse_nmap_xml(
                 port_state = "unknown"
             service_node = port_node.find("./service")
             attrs = service_node.attrib if service_node is not None else {}
+            cpe_values: list[str] = []
+            attribute_cpe = _safe_attr(attrs.get("cpe"), 500)
+            if attribute_cpe:
+                cpe_values.append(attribute_cpe)
+            if service_node is not None:
+                for cpe_node in service_node.findall("./cpe")[:8]:
+                    cpe_value = _safe_attr(cpe_node.text, 500)
+                    if cpe_value and cpe_value not in cpe_values:
+                        cpe_values.append(cpe_value)
             for ip_value in in_scope_ips:
                 key = (ip_value, protocol, port_number)
                 if key in seen_service_keys:
@@ -197,6 +207,7 @@ def parse_nmap_xml(
                     product=_safe_attr(attrs.get("product"), 160),
                     version=_safe_attr(attrs.get("version"), 120),
                     extra_info=_safe_attr(attrs.get("extrainfo"), 500),
+                    cpes=tuple(cpe_values),
                 ))
                 if len(services) > MAX_SERVICES:
                     raise NmapImportError(f"عدد الخدمات يتجاوز الحد ({MAX_SERVICES})")
