@@ -222,7 +222,7 @@ def test_complete_scope_first_workflow_records_outputs_and_resumes(
 
         # Stage 6: HTTP HEAD is available only for the open service just observed.
         assert window.verify_service_combo.count() == 1
-        window._run_http_verification()
+        window._run_protocol_verification()
         assert any(call and str(call[0]).endswith("curl") for call in calls)
         assert window.verification_table.rowCount() == 1
         assert "رمز HTTP: 200" in window.verification_table.item(0, 3).text()
@@ -311,7 +311,7 @@ def test_service_scan_and_verification_require_selected_observed_targets(
         assert not any("-sT" in call for call in calls)
         # No observed open service yet: HTTP verification control remains empty.
         assert window.verify_service_combo.count() == 0
-        window._run_http_verification()
+        window._run_protocol_verification()
         assert not any(call and str(call[0]).endswith("curl") for call in calls)
     finally:
         window.close()
