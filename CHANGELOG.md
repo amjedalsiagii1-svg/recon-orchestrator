@@ -10,6 +10,8 @@
 ### Added
 - SQLite execution ledger that records actual argument vectors, start/end, return code, timeouts, redacted stdout/stderr, expected results, interpretation, next step, and output hash.
 - Bounded Nmap host discovery and TCP connect/service identification profiles.
+- Evidence-driven, non-executed service playbooks for observed HTTP/HTTPS, SSH, FTP, SMTP and DNS services, with route context, prerequisites, success/failure output expectations, recovery guidance and conditional next steps.
+- Service playbooks are shown separately from the actual execution ledger and never infer a protocol from the port number alone.
 - HTTP/HTTPS HEAD verification for previously observed open TCP services, preserving TLS certificate validation.
 - HTML execution cards that show actual commands and output rather than presenting a generic command catalogue.
 
