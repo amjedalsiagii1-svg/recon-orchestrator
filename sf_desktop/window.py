@@ -1244,7 +1244,7 @@ class MainWindow(QMainWindow):
         for plan in plans:
             row = self.service_playbook_table.rowCount()
             self.service_playbook_table.insertRow(row)
-            command = plan.get("command") or "لا يوجد أمر معتمد لهذه الخدمة"
+            command = plan.get("display_command") or "لا يوجد أمر معتمد لهذه الخدمة"
             expected = (
                 plan.get("expected_success") or ["لا توجد نتيجة متوقعة؛ لا يوجد فحص مدعوم."]
             )[0]
@@ -1258,11 +1258,15 @@ class MainWindow(QMainWindow):
             for col, value in enumerate(values):
                 item = QTableWidgetItem(str(value))
                 if col == 2:
-                    item.setData(Qt.ItemDataRole.UserRole, plan.get("command"))
+                    item.setData(
+                        Qt.ItemDataRole.UserRole,
+                        plan.get("command") if not plan.get("executed") else None,
+                    )
                     item.setData(Qt.ItemDataRole.UserRole + 1, bool(plan.get("executed")))
                     item.setToolTip(
-                        "الأمر المقترح لم يُنفّذ." if not plan.get("executed")
-                        else "سبق تنفيذ هذا الفحص؛ راجع نتيجته في سجل التنفيذ."
+                        "هذا الأمر هو الأمر الفعلي المسجل في دفتر التنفيذ."
+                        if plan.get("executed")
+                        else "هذا أمر مقترح ولم يُنفّذ؛ نسخه لا يعني تشغيله."
                     )
                 self.service_playbook_table.setItem(row, col, item)
         if plans:
