@@ -201,6 +201,10 @@ def _render(
         "recommended": "مقترح — لم يُنفّذ",
         "blocked-context": "محجوب — سياق المسار غير مكتمل",
         "unsupported": "لا توجد خطة مخصصة",
+        "executed-success": "نُفّذ بنجاح على مستوى العملية",
+        "executed-failed": "نُفّذ وفشل",
+        "executed-timeout": "نُفّذ وانتهت مهلته",
+        "execution-incomplete": "سجل التنفيذ غير مكتمل",
     }
     for plan in build_service_playbooks(services, command_runs):
         expected_success = "".join(
@@ -230,11 +234,34 @@ def _render(
             f"سجل المسار: {_e(route.get('route_lookup_run_id'))}"
             if route else "لم يتوفر سجل مسار صالح لهذا الهدف."
         )
-        command_html = (
-            f"<pre class='command'>{_e(plan['command'])}</pre>"
-            if plan.get("command") else
-            "<p class='muted'>لم يُنشأ أمر قابل للنسخ؛ سياق المسار غير مكتمل أو لا توجد خطة بروتوكولية معتمدة.</p>"
-        )
+        execution = plan.get("execution") or {}
+        if plan.get("executed"):
+            actual_argv = execution.get("argv") if isinstance(execution.get("argv"), list) else []
+            actual_command = shlex.join(str(part) for part in actual_argv)
+            command_html = (
+                f"<pre class='command'>{_e(actual_command)}</pre>"
+                if actual_command else
+                "<p class='muted'>لا تتوفر معاملات الأمر في سجل التنفيذ.</p>"
+            )
+            command_heading = "الأمر الفعلي المسجل"
+            execution_html = (
+                f"<p><strong>سجل التنفيذ:</strong> #{_e(execution.get('run_id'))} · "
+                f"<strong>الحالة:</strong> {_e(execution.get('status'))} · "
+                f"<strong>رمز الخروج:</strong> {_e(execution.get('return_code'))} · "
+                f"<strong>المدة:</strong> {_e(execution.get('duration_ms'))} ms</p>"
+                f"<p><strong>التفسير الفعلي:</strong> {_e(execution.get('interpretation'))}</p>"
+                f"<p><strong>الخطوة التالية المسجلة:</strong> {_e(execution.get('next_step'))}</p>"
+            )
+            not_executed_html = ""
+        else:
+            command_html = (
+                f"<pre class='command'>{_e(plan['command'])}</pre>"
+                if plan.get("command") else
+                "<p class='muted'>لم يُنشأ أمر قابل للنسخ؛ سياق المسار غير مكتمل أو لا توجد خطة بروتوكولية معتمدة.</p>"
+            )
+            command_heading = "الأمر المقترح — ليس ضمن سجل التنفيذ"
+            execution_html = ""
+            not_executed_html = f"<p class='muted'>{_e(plan.get('not_executed_note'))}</p>"
         failure_table = (
             "<table><thead><tr><th>علامة الفشل</th><th>التفسير</th><th>المعالجة المقترحة</th></tr></thead>"
             f"<tbody>{expected_failure}</tbody></table>"
@@ -257,13 +284,13 @@ def _render(
             f"<p><strong>الغرض:</strong> {_e(plan.get('purpose'))}</p>"
             f"<h3>المتطلبات والسياق الشبكي</h3><ul>{prerequisites}</ul>"
             f"<p>{route_text}</p>"
-            f"<h3>الأمر المقترح — ليس ضمن سجل التنفيذ</h3>{command_html}"
+            f"<h3>{command_heading}</h3>{command_html}{execution_html}"
             f"<h3>المخرجات المتوقعة عند النجاح</h3><ul>{expected_success}</ul>"
             f"<h3>حالات الفشل وكيفية معالجتها</h3>{failure_table}"
             f"<h3>ما بعد النجاح</h3><ul>{success_next}</ul>"
             f"<h3>ما بعد الفشل</h3><ul>{failure_next}</ul>"
             f"<p><strong>الأثر المتوقع:</strong> {_e(plan.get('impact'))}</p>"
-            f"<p class='muted'>{_e(plan.get('not_executed_note'))}</p>"
+            f"{not_executed_html}"
             "</article>"
         )
     service_playbook_body = "".join(playbook_cards) or (
