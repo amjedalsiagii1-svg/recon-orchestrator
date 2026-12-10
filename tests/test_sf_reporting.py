@@ -380,5 +380,5 @@ def test_report_shows_observed_cpe_and_conservative_nvd_kev_candidates(tmp_path)
     assert "مدرج في CISA KEV" in content
     assert "قبل=2.4.50" in content
     assert "مرشح مرجعي غير محسوم" in content
-    assert "ليس تأكيداً أن الأصل متأثر" in content
+    assert "هذا ليس إثباتاً أن الأصل متأثر" in content
     assert "Apply vendor updates and mitigations." in content
