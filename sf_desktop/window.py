@@ -1224,6 +1224,7 @@ class MainWindow(QMainWindow):
                     item.get("source_name"),
                 ),
             )
+        self._refresh_advisory_view()
 
     # ---- Stage 6: protocol verification --------------------------------
 
