@@ -340,27 +340,63 @@ def lookup_exact_cpe(
     *,
     fetcher: Callable[[str, dict[str, str]], bytes] = _json_fetcher,
     api_key: str | None = None,
-    clean_kev_index = kev_index
-    kev_version = str(kev_catalog_version or "")[:80] or None
-    kev_date = str(kev_catalog_date or "")[:40] or None
+    kev_index: dict[str, dict[str, Any]] | None = None,
+    kev_catalog_version: str | None = None,
+    kev_catalog_date: str | None = None,
+    kev_warning: str | None = None,
+) -> dict[str, Any]:
+    """Query NVD for one exact CPE and enrich returned CVEs with cached CISA KEV status.
+
+    This sends only the CPE identifier to NVD. It does not send target IPs,
+    network ranges, hostnames, session identifiers or command outputs.
+    """
+    exact_cpe = validate_exact_cpe23(cpe)
+    headers = {
+        "Accept": "application/json",
+        "User-Agent": "SF-Desktop/0.5 defensive vulnerability correlation",
+    }
+    key = (api_key or os.environ.get("NVD_API_KEY") or "").strip()
+    if key:
+        headers["apiKey"] = key
+
+    query = urlencode({
+        "cpeName": exact_cpe,
+        "resultsPerPage": MAX_CVE_RESULTS,
+    })
+    nvd_url = f"{NVD_CVE_API}?{query}"
+    try:
+        nvd_raw = fetcher(nvd_url, headers)
+        nvd_payload = json.loads(nvd_raw.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise AdvisoryLookupError(f"استجابة NVD ليست JSON صالحاً: {exc}") from exc
+    except (OSError, ValueError, AdvisoryLookupError) as exc:
+        if isinstance(exc, AdvisoryLookupError):
+            raise
+        raise AdvisoryLookupError(f"تعذر جلب بيانات NVD: {exc}") from exc
+
+    if not isinstance(nvd_payload, dict):
+        raise AdvisoryLookupError("استجابة NVD ليست كائن JSON صالحاً")
 
     timestamp = str(nvd_payload.get("timestamp") or "")[:40] or utc_now()
     results = parse_nvd_cpe_response(
-        exact_cpe, nvd_payload, kev_index=clean_kev_index,
+        exact_cpe,
+        nvd_payload,
+        kev_index=kev_index,
         nvd_timestamp=timestamp,
-        kev_catalog_version=kev_version,
-        kev_catalog_date=kev_date,
+        kev_catalog_version=kev_catalog_version,
+        kev_catalog_date=kev_catalog_date,
     )
+    total_results = int(nvd_payload.get("totalResults") or len(results))
     return {
         "cpe": exact_cpe,
         "nvd_url": nvd_url,
         "nvd_timestamp": timestamp,
-        "nvd_total_results": int(nvd_payload.get("totalResults") or len(results)),
-        "nvd_results_truncated": int(nvd_payload.get("totalResults") or 0) > MAX_CVE_RESULTS,
+        "nvd_total_results": total_results,
+        "nvd_results_truncated": total_results > MAX_CVE_RESULTS,
         "retrieved_at": utc_now(),
         "results": results,
-        "kev_catalog_version": kev_version,
-        "kev_catalog_date": kev_date,
+        "kev_catalog_version": str(kev_catalog_version or "")[:80] or None,
+        "kev_catalog_date": str(kev_catalog_date or "")[:40] or None,
         "kev_warning": kev_warning,
         "candidate_count": len(results),
         "assessment_note": (
