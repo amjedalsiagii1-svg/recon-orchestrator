@@ -228,3 +228,73 @@ def test_report_includes_actual_command_output_exit_state_and_next_step(
     assert "المهلة" in content
     assert "تحليل بيئة الشبكة" in content
     assert "SHA-256 للخرج" in content
+
+
+
+def test_report_builds_service_specific_unexecuted_playbook_with_branches(tmp_path):
+    import hashlib
+
+    store = SFStore(tmp_path / "sf.sqlite3")
+    session = store.create_session("خطة تحقق خدمة HTTP")
+    store.import_inventory(
+        session["id"],
+        source_name="Nmap TCP services 192.168.8.10",
+        source_type="authorized-scan",
+        sha256=hashlib.sha256(b"authorized-http-scan").hexdigest(),
+        assets=[{"ip": "192.168.8.10", "state": "up"}],
+        services=[{
+            "ip": "192.168.8.10",
+            "protocol": "tcp",
+            "port": 8080,
+            "state": "open",
+            "name": "http",
+            "product": "Example HTTP",
+            "version": "1.2",
+        }],
+        authorization_confirmed=True,
+    )
+    run_id = store.start_command_run(
+        session["id"],
+        phase_id="p5",
+        check_id="services.nmap-quick",
+        title="فحص خدمات TCP",
+        target="192.168.8.10",
+        argv=["/usr/bin/nmap", "-sT", "-sV", "192.168.8.10"],
+        started_at="2026-12-10T01:00:00+00:00",
+        timeout_seconds=90,
+        purpose="فحص خدمات مصرح ومحدود.",
+        expected=["XML of observed service ports."],
+        metadata={
+            "profile": "quick",
+            "egress_interface": "eth0",
+            "source_ip": "192.168.8.20",
+            "route_lookup_run_id": 9,
+        },
+    )
+    store.finish_command_run(
+        run_id,
+        status="success",
+        finished_at="2026-12-10T01:00:01+00:00",
+        duration_ms=1000,
+        return_code=0,
+        stdout="<nmaprun/>",
+        stderr="",
+        output_sha256=hashlib.sha256(b"<nmaprun/>").hexdigest(),
+        interpretation="اكتمل الفحص المحدود.",
+        next_step="راجع الخدمة ثم اختر تحققاً خاصاً ببروتوكولها.",
+    )
+
+    report = generate_session_report(store, session["id"], tmp_path / "out")
+    content = report.read_text(encoding="utf-8")
+
+    assert "خطط التحقق المقترحة حسب الخدمات المرصودة" in content
+    assert "192.168.8.10 · http · tcp/8080" in content
+    assert "curl" in content
+    assert "--interface 192.168.8.20" in content
+    assert "المخرجات المتوقعة عند النجاح" in content
+    assert "حالات الفشل وكيفية معالجتها" in content
+    assert "curl: (28)" in content
+    assert "ما بعد النجاح" in content
+    assert "ما بعد الفشل" in content
+    assert "مقترح — لم يُنفّذ" in content
+    assert "هذا أمر مقترح لم يُنفذ" in content
