@@ -359,9 +359,11 @@ def build_service_playbooks(
             latest = matching_runs[-1]
             execution_status = str(latest.get("status") or "running")
             plan["executed"] = True
+            actual_argv = list(latest.get("argv") or [])
+            plan["display_command"] = shlex.join(str(part) for part in actual_argv)
             plan["execution"] = {
                 "run_id": latest.get("id"),
-                "argv": list(latest.get("argv") or []),
+                "argv": actual_argv,
                 "status": execution_status,
                 "started_at": latest.get("started_at"),
                 "finished_at": latest.get("finished_at"),
@@ -381,6 +383,13 @@ def build_service_playbooks(
         else:
             plan["executed"] = False
 
+        if name not in {
+            "http", "http-alt", "http-proxy", "https", "ssl/http",
+            "ssh", "ftp", "smtp", "domain", "dns",
+        }:
+            plan["status"] = "unsupported"
+
+        plan["display_command"] = plan.get("command")
         plans.append(plan)
 
     return plans
