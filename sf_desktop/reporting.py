@@ -345,6 +345,9 @@ th {{ color:var(--accent); background:#0c1727; }}
 .status-recommended {{ color:#8ee4d5; background:#173b43; }}
 .status-blocked-context {{ color:#f3d28d; background:#3d321d; }}
 .status-unsupported {{ color:#c4cbd5; background:#273142; }}
+.status-executed-success {{ color:#8ee4d5; background:#173b43; }}
+.status-executed-failed, .status-executed-timeout {{ color:#ffd0c9; background:#512522; }}
+.status-execution-incomplete {{ color:#f3d28d; background:#3d321d; }}
 .playbook-card table {{ margin:10px 0; }}
 .playbook-card .command {{ color:#9de6c0; border:1px solid #286c55; }}
 .execution-card p,.execution-card li {{ overflow-wrap:anywhere; }}
