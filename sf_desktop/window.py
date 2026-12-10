@@ -8,7 +8,7 @@ from __future__ import annotations
 import hashlib
 import ipaddress
 import json
-from datetime import datetime
+from datetime import datetime, timezone
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
@@ -30,6 +30,12 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from sf_desktop.advisories import (
+    AdvisoryLookupError,
+    fetch_kev_catalog,
+    lookup_exact_cpe,
+    validate_exact_cpe23,
+)
 from sf_desktop.execution import CommandExecutor, ExecutionResult
 from sf_desktop.local_audit import collect_local_snapshot, collect_neighbor_snapshot
 from sf_desktop.nmap_xml import NmapImportError, parse_nmap_xml
@@ -413,7 +419,7 @@ class MainWindow(QMainWindow):
         self.scan_services_button.clicked.connect(self._run_service_scan)
         layout.addWidget(self.scan_services_button)
         self.scan_services_table = _table(
-            ["الهدف", "البروتوكول", "المنفذ", "الحالة", "الخدمة", "المنتج", "الإصدار", "المصدر"],
+            ["الهدف", "البروتوكول", "المنفذ", "الحالة", "الخدمة", "المنتج", "الإصدار", "CPE", "آخر رصد CPE", "المصدر"],
             max_height=390,
         )
         layout.addWidget(self.scan_services_table, 1)
@@ -489,6 +495,36 @@ class MainWindow(QMainWindow):
         self.analyze_evidence_button.setObjectName("ActionButton")
         self.analyze_evidence_button.clicked.connect(self._analyze_session_evidence)
         layout.addWidget(self.analyze_evidence_button)
+
+        layout.addWidget(_label("مطابقة المنتج والإصدار مع مراجع الثغرات", "SectionTitle"))
+        layout.addWidget(_label(
+            "يستعلم SF عن CPE 2.3 كامل مأخوذ من نتيجة Nmap لخدمة مصرح بها. "
+            "يُرسل CPE وحده إلى NVD؛ لا تُرسل عناوين IP أو أسماء الأجهزة أو بيانات الجلسة. "
+            "تُعرض النتائج كمرشحات تتطلب مراجعة شروط الانطباق، وليست إثباتاً تلقائياً أن الأصل متأثر.",
+            "Muted",
+        ))
+        advisory_row = QHBoxLayout()
+        self.advisory_cpe_combo = QComboBox()
+        self.advisory_cpe_combo.setMinimumWidth(420)
+        advisory_row.addWidget(self.advisory_cpe_combo, 1)
+        self.advisory_lookup_button = QPushButton("مطابقة CPE مع NVD وCISA KEV")
+        self.advisory_lookup_button.setObjectName("ActionButton")
+        self.advisory_lookup_button.clicked.connect(self._lookup_selected_cpe_advisories)
+        advisory_row.addWidget(self.advisory_lookup_button)
+        layout.addLayout(advisory_row)
+        self.advisory_force_checkbox = QCheckBox("تجاوز الذاكرة المحلية وتحديث النتائج من المراجع")
+        layout.addWidget(self.advisory_force_checkbox)
+        self.advisory_table = _table(
+            ["CVE", "CVSS المرجعي", "CISA KEV", "حالة المراجعة", "وصف مختصر"],
+            max_height=260,
+        )
+        layout.addWidget(self.advisory_table)
+        self.advisory_status = _label(
+            "لم تُجر مطابقة CPE بعد. الخدمة التي لا تقدم CPE 2.3 كاملاً لن تُطابق تقريبياً.",
+            "Muted",
+        )
+        layout.addWidget(self.advisory_status)
+
         self.remediation_table = _table(
             ["الأصل / الخدمة", "الملاحظة", "ما تعنيه", "الإجراء المقترح", "التحقق بعد المعالجة"],
             max_height=420,
@@ -1183,6 +1219,8 @@ class MainWindow(QMainWindow):
                 (
                     item["ip"], str(item["protocol"]).upper(), item["port"], item["state"],
                     item.get("name"), item.get("product"), item.get("version"),
+                    "، ".join(item.get("cpes") or []) or "غير متاح",
+                    item.get("cpe_last_seen") or "—",
                     item.get("source_name"),
                 ),
             )
@@ -1629,6 +1667,7 @@ class MainWindow(QMainWindow):
         self._load_scope_values()
         self._load_selected_targets()
         self._refresh_scope_view()
+        self._refresh_advisory_view()
         self._refresh_discovery_networks()
         self._refresh_discovery_view()
         self._refresh_targets_view()
@@ -1637,6 +1676,7 @@ class MainWindow(QMainWindow):
         self._refresh_verification_controls()
         self._refresh_verification_view()
         self._refresh_service_playbook_view()
+        self._refresh_advisory_view()
         self._refresh_remediation_view()
         self._refresh_report_view()
         if self.session_id and hasattr(self, "session_summary"):
@@ -1653,6 +1693,248 @@ class MainWindow(QMainWindow):
         if records:
             self.environment_summary.setText(records[-1]["detail"])
             self.environment_status.setText("تم استعادة معلومات البيئة من الجلسة المحفوظة.")
+
+    @staticmethod
+    def _cache_is_fresh(cache: dict | None, *, maximum_age_seconds: int) -> bool:
+        if not cache or not isinstance(cache.get("fetched_at"), str):
+            return False
+        try:
+            timestamp = datetime.fromisoformat(
+                cache["fetched_at"].replace("Z", "+00:00")
+            )
+            if timestamp.tzinfo is None:
+                timestamp = timestamp.replace(tzinfo=timezone.utc)
+            age = (datetime.now(timezone.utc) - timestamp.astimezone(timezone.utc)).total_seconds()
+            return 0 <= age <= maximum_age_seconds
+        except (TypeError, ValueError):
+            return False
+
+    def _refresh_advisory_view(self) -> None:
+        if not hasattr(self, "advisory_cpe_combo"):
+            return
+        current = self.advisory_cpe_combo.currentData()
+        self.advisory_cpe_combo.clear()
+        if not self.store or not self.session_id:
+            self.advisory_lookup_button.setEnabled(False)
+            return
+        try:
+            services = self.store.list_services(self.session_id)
+        except (StoreError, OSError) as exc:
+            self.advisory_status.setText(f"تعذر قراءة أدلة الخدمات: {exc}")
+            self.advisory_lookup_button.setEnabled(False)
+            return
+
+        seen: set[tuple[str, int, str]] = set()
+        for service in services:
+            if (
+                service.get("source_type") != "authorized-scan"
+                or service.get("ip") not in self.selected_targets
+            ):
+                continue
+            for raw_cpe in service.get("cpes") or []:
+                try:
+                    cpe = validate_exact_cpe23(raw_cpe)
+                except ValueError:
+                    continue
+                key = (service["ip"], int(service["port"]), cpe)
+                if key in seen:
+                    continue
+                seen.add(key)
+                label = (
+                    f"{service['ip']} · {service.get('name') or 'خدمة'} "
+                    f"TCP/{service['port']} · {service.get('product') or 'منتج غير محدد'} "
+                    f"{service.get('version') or ''} · {cpe}"
+                )
+                self.advisory_cpe_combo.addItem(label, key)
+        if current:
+            index = self.advisory_cpe_combo.findData(current)
+            if index >= 0:
+                self.advisory_cpe_combo.setCurrentIndex(index)
+        self.advisory_lookup_button.setEnabled(self.advisory_cpe_combo.count() > 0)
+        self._render_advisory_evidence()
+        if self.advisory_cpe_combo.count() == 0:
+            self.advisory_status.setText(
+                "لا توجد خدمة محددة ضمن الهدف المختار تحمل CPE 2.3 كاملاً. "
+                "لا يبحث SF باسم المنتج أو رقم المنفذ تخمينياً."
+            )
+
+    def _render_advisory_evidence(self) -> None:
+        if not hasattr(self, "advisory_table"):
+            return
+        self.advisory_table.setRowCount(0)
+        records = [
+            item for item in self._session_evidence()
+            if item.get("source") == "nvd-cpe-correlation"
+        ]
+        for record in records:
+            payload = record.get("payload") or {}
+            candidate = payload.get("candidate") or {}
+            cvss = candidate.get("cvss") or {}
+            kev = candidate.get("kev_status", "unknown")
+            kev_label = {
+                "yes": "مدرج في CISA KEV",
+                "no": "غير مدرج وقت الجلب",
+                "unknown": "حالة غير معروفة",
+            }.get(kev, "حالة غير معروفة")
+            if candidate:
+                title = candidate.get("cve_id") or record.get("title")
+                cvss_text = (
+                    f"{cvss.get('base_score')} / {cvss.get('severity')} "
+                    f"(CVSS {cvss.get('version')})"
+                    if cvss.get("base_score") is not None else "لا توجد درجة CVSS في NVD"
+                )
+                state = "مرشح — يتطلب مراجعة شروط الانطباق"
+                summary = str(candidate.get("description") or "")[:180]
+            else:
+                title = record.get("title", "لا توجد نتائج")
+                cvss_text = "—"
+                kev_label = "—"
+                state = "لا توجد مرشحات مطابقة من NVD"
+                summary = record.get("detail", "")
+            _cell(
+                self.advisory_table,
+                self.advisory_table.rowCount(),
+                (title, cvss_text, kev_label, state, summary),
+            )
+
+    def _lookup_selected_cpe_advisories(self) -> None:
+        if not self._require_authorized_scope():
+            return
+        selected = self.advisory_cpe_combo.currentData()
+        if not selected or not self.store or not self.session_id:
+            self.advisory_status.setText("لا يوجد CPE محدد من خدمة مصرح بها.")
+            return
+        target, port, cpe = selected
+        if target not in self.selected_targets:
+            self.advisory_status.setText("رُفضت المطابقة: الهدف ليس ضمن الأهداف المختارة حالياً.")
+            return
+        scope_check = self._scope_policy().authorize_target(target)
+        if not scope_check.allowed:
+            self.advisory_status.setText("رُفضت المطابقة: الهدف خارج النطاق المعتمد.")
+            return
+
+        cache_key = f"nvd-cpe:{cpe}"
+        force = self.advisory_force_checkbox.isChecked()
+        try:
+            nvd_cache = self.store.get_advisory_cache(cache_key)
+            if nvd_cache and self._cache_is_fresh(nvd_cache, maximum_age_seconds=12 * 60 * 60) and not force:
+                result = nvd_cache["payload"]
+                self.advisory_status.setText(
+                    f"عُرضت نتائج مخزنة محلياً من {nvd_cache['fetched_at']}. "
+                    "اختر تحديث النتائج لتجاوز الذاكرة. لم يُجر اتصال خارجي الآن."
+                )
+            else:
+                self.advisory_status.setText(
+                    "جار الاتصال بمراجع NVD وCISA. ستُرسل قيمة CPE فقط، لا عنوان الجهاز ولا بيانات الجلسة."
+                )
+                QApplication.processEvents()
+                kev_cache = self.store.get_advisory_cache("cisa-kev-v1")
+                if not self._cache_is_fresh(kev_cache, maximum_age_seconds=12 * 60 * 60) or force:
+                    try:
+                        kev_data = fetch_kev_catalog()
+                        self.store.set_advisory_cache(
+                            "cisa-kev-v1",
+                            source="CISA KEV JSON feed",
+                            fetched_at=kev_data["retrieved_at"],
+                            payload=kev_data,
+                        )
+                        kev_cache = self.store.get_advisory_cache("cisa-kev-v1")
+                    except AdvisoryLookupError as exc:
+                        kev_cache = None
+                        self.advisory_status.setText(
+                            f"تعذر تحديث CISA KEV؛ ستظل حالة الاستغلال غير معروفة. {exc}"
+                        )
+                        QApplication.processEvents()
+                kev_payload = (kev_cache or {}).get("payload") or {}
+                kev_index = kev_payload.get("index") if isinstance(kev_payload, dict) else None
+                result = lookup_exact_cpe(
+                    cpe,
+                    kev_index=kev_index if isinstance(kev_index, dict) else None,
+                    kev_catalog_version=kev_payload.get("catalog_version"),
+                    kev_catalog_date=kev_payload.get("catalog_date"),
+                    kev_warning=(
+                        "تعذر تحديث CISA KEV؛ حالة الاستغلال غير معروفة."
+                        if not isinstance(kev_index, dict) else None
+                    ),
+                )
+                self.store.set_advisory_cache(
+                    cache_key,
+                    source="NVD CVE API 2.0 exact CPE lookup",
+                    fetched_at=result["retrieved_at"],
+                    payload=result,
+                )
+
+            results = result.get("results") or []
+            if results:
+                for candidate in results:
+                    cve_id = candidate["cve_id"]
+                    title = f"مرشح CPE: {cve_id} · {cpe}"
+                    detail = (
+                        candidate.get("description", "")
+                        + "\n\n"
+                        + candidate.get("assessment_note", "")
+                    )
+                    if candidate.get("kev_status") == "yes":
+                        detail += (
+                            "\n\nأدرجت CISA هذا المعرف في KEV؛ "
+                            "هذا مؤشر أولوية منفصل ولا يثبت انطباقه على الأصل."
+                        )
+                    self._add_evidence_once(
+                        source="nvd-cpe-correlation",
+                        category="candidate",
+                        title=title,
+                        detail=detail[:3900],
+                        confidence=0.5,
+                        payload={
+                            "target": target,
+                            "port": port,
+                            "cpe": cpe,
+                            "product_observed": next((
+                                item.get("product") for item in self.store.list_services(self.session_id)
+                                if item.get("ip") == target and int(item.get("port", 0)) == port
+                            ), None),
+                            "candidate": candidate,
+                            "match_state": "candidate-needs-manual-configuration-review",
+                            "confidence_semantics": "قيمة تخزين محايدة؛ ليست احتمال إصابة أو دليلاً على الاستغلال.",
+                        },
+                    )
+            else:
+                title = f"لم تُرجع NVD مرشحاً لهذا CPE: {cpe}"
+                self._add_evidence_once(
+                    source="nvd-cpe-correlation",
+                    category="note",
+                    title=title,
+                    detail=(
+                        "لم تُرجع NVD سجلات CVE لهذا CPE في وقت الاستعلام. "
+                        "هذه نتيجة مرجعية محدودة وليست دليلاً على خلو المنتج من الثغرات."
+                    ),
+                    confidence=0.5,
+                    payload={
+                        "target": target,
+                        "port": port,
+                        "cpe": cpe,
+                        "candidate_count": 0,
+                        "nvd_total_results": result.get("nvd_total_results", 0),
+                        "nvd_timestamp": result.get("nvd_timestamp"),
+                        "match_state": "no-nvd-cpe-candidates-at-query-time",
+                    },
+                )
+            self._render_advisory_evidence()
+            truncated_note = (
+                " تنبيه: تجاوز عدد النتائج حد العرض؛ لم تُعرض كل السجلات."
+                if result.get("nvd_results_truncated") else ""
+            )
+            kev_note = f" {result['kev_warning']}" if result.get("kev_warning") else ""
+            self.advisory_status.setText(
+                f"CPE: {cpe} · مرشحات NVD: {len(results)} · "
+                f"تاريخ NVD: {result.get('nvd_timestamp') or 'غير محدد'} · "
+                f"CISA KEV: {result.get('kev_catalog_version') or 'غير متاح'}."
+                f"{truncated_note}{kev_note}"
+            )
+            self.advisory_force_checkbox.setChecked(False)
+            self._refresh_report_view()
+        except (AdvisoryLookupError, OSError, RuntimeError, ValueError, StoreError) as exc:
+            self.advisory_status.setText(f"تعذر إتمام مطابقة CPE: {exc}")
 
     def _refresh_remediation_view(self) -> None:
         if not hasattr(self, "remediation_table"):
