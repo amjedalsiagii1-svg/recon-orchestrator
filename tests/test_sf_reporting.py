@@ -298,3 +298,87 @@ def test_report_builds_service_specific_unexecuted_playbook_with_branches(tmp_pa
     assert "ما بعد الفشل" in content
     assert "مقترح — لم يُنفّذ" in content
     assert "هذا أمر مقترح لم يُنفذ" in content
+
+
+def test_report_shows_observed_cpe_and_conservative_nvd_kev_candidates(tmp_path):
+    import hashlib
+
+    store = SFStore(tmp_path / "sf.sqlite3")
+    session = store.create_session("مطابقة مرجعية CPE")
+    cpe = "cpe:2.3:a:apache:http_server:2.4.49:*:*:*:*:*:*:*"
+    store.import_inventory(
+        session["id"],
+        source_name="Nmap service identification",
+        source_type="authorized-scan",
+        sha256=hashlib.sha256(b"service-with-cpe").hexdigest(),
+        authorization_confirmed=True,
+        assets=[{"ip": "192.168.8.10", "state": "up"}],
+        services=[{
+            "ip": "192.168.8.10",
+            "protocol": "tcp",
+            "port": 80,
+            "state": "open",
+            "name": "http",
+            "product": "Apache httpd",
+            "version": "2.4.49",
+            "cpes": [cpe],
+        }],
+    )
+    candidate = {
+        "cve_id": "CVE-2021-41773",
+        "description": "Example advisory used by the report test.",
+        "published": "2021-10-05T00:00:00.000",
+        "last_modified": "2026-11-20T00:00:00.000",
+        "vuln_status": "Analyzed",
+        "cpe": cpe,
+        "cvss": {
+            "base_score": 9.8,
+            "severity": "CRITICAL",
+            "version": "3.1",
+        },
+        "kev_status": "yes",
+        "kev_catalog_version": "2026.12.08",
+        "kev": {
+            "required_action": "Apply vendor updates and mitigations.",
+        },
+        "configuration_matches": [{
+            "criteria": "cpe:2.3:a:apache:http_server:*:*:*:*:*:*:*:*",
+            "vulnerable": True,
+            "logic_path": ["AND", "OR"],
+            "version_end_excluding": "2.4.50",
+        }],
+        "cwes": ["CWE-22"],
+        "references": ["https://nvd.nist.gov/vuln/detail/CVE-2021-41773"],
+        "assessment_note": (
+            "مرشح فقط؛ راجع شروط applicability ولا تعتبره إثباتاً أن الأصل متأثر."
+        ),
+    }
+    store.add_evidence(
+        session["id"],
+        source="nvd-cpe-correlation",
+        category="candidate",
+        title=f"مرشح CPE: CVE-2021-41773 · {cpe}",
+        detail="مطابقة CPE مرجعية غير محسومة.",
+        confidence=0.5,
+        payload={
+            "target": "192.168.8.10",
+            "port": 80,
+            "cpe": cpe,
+            "candidate": candidate,
+            "match_state": "candidate-needs-manual-configuration-review",
+            "confidence_semantics": "قيمة محايدة؛ ليست احتمال إصابة.",
+        },
+    )
+
+    report = generate_session_report(store, session["id"], tmp_path / "out")
+    content = report.read_text(encoding="utf-8")
+
+    assert "مطابقة الثغرات والمراجع — مرشحات CPE" in content
+    assert cpe in content
+    assert "CVE-2021-41773" in content
+    assert "9.8 / CRITICAL" in content
+    assert "مدرج في CISA KEV" in content
+    assert "version_end_excluding=2.4.50" in content
+    assert "مرشح مرجعي غير محسوم" in content
+    assert "ليس تأكيداً أن الأصل متأثر" in content
+    assert "Apply vendor updates and mitigations." in content
