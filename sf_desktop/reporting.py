@@ -43,7 +43,11 @@ def _render(
     rows: list[str] = []
     for index, item in enumerate(evidence, start=1):
         confidence = float(item.get("confidence", 0.0))
-        confidence_label = f"{confidence * 100:.0f}%"
+        confidence_label = (
+            "مرشح مرجعي غير محسوم"
+            if item.get("source") == "nvd-cpe-correlation"
+            else f"{confidence * 100:.0f}%"
+        )
         payload = json.dumps(
             item.get("payload", {}),
             ensure_ascii=False,
@@ -88,10 +92,13 @@ def _render(
         f"<td>{_e(item.get('ip'))}</td><td>{_e(item.get('protocol'))}</td>"
         f"<td>{_e(item.get('port'))}</td><td>{_e(item.get('state'))}</td>"
         f"<td>{_e(item.get('name'))}</td><td>{_e(item.get('product'))}</td>"
-        f"<td>{_e(item.get('version'))}</td><td>{_e(item.get('extra_info'))}</td>"
+        f"<td>{_e(item.get('version'))}</td>"
+        f"<td>{_e('، '.join(item.get('cpes') or []))}</td>"
+        f"<td>{_e(item.get('cpe_last_seen'))}</td>"
+        f"<td>{_e(item.get('extra_info'))}</td>"
         f"<td>{_e({'local-readonly': 'تحليل محلي للجهاز', 'neighbor-readonly': 'اكتشاف سلبي من الذاكرة المحلية', 'authorized-scan': 'فحص شبكي مصرح'}.get(item.get('source_type'), item.get('source_name')))}</td></tr>"
         for item in services
-    ) or "<tr><td colspan='9' class='empty'>لا توجد خدمات مستوردة في هذه الجلسة.</td></tr>"
+    ) or "<tr><td colspan='11' class='empty'>لا توجد خدمات مستوردة في هذه الجلسة.</td></tr>"
 
     import_rows = "".join(
         "<tr>"
@@ -192,6 +199,84 @@ def _render(
     execution_body = "".join(execution_blocks) or (
         "<p class='empty'>لم تُنفذ أوامر مسجلة في هذه الجلسة. "
         "لا يعرض هذا التقرير أوامر افتراضية على أنها نُفذت.</p>"
+    )
+
+    advisory_rows: list[str] = []
+    for item in evidence:
+        if item.get("source") != "nvd-cpe-correlation":
+            continue
+        payload = item.get("payload") or {}
+        candidate = payload.get("candidate") or {}
+        if not candidate:
+            advisory_rows.append(
+                "<tr>"
+                f"<td>{_e(item.get('title'))}</td>"
+                "<td>لا توجد نتائج NVD لهذا CPE وقت الاستعلام</td>"
+                f"<td>{_e(payload.get('cpe'))}</td>"
+                "<td>غير معروف</td>"
+                f"<td>{_e(item.get('detail'))}</td>"
+                "</tr>"
+            )
+            continue
+        cvss = candidate.get("cvss") or {}
+        cvss_label = (
+            f"{_e(cvss.get('base_score'))} / {_e(cvss.get('severity'))} "
+            f"(CVSS {_e(cvss.get('version'))})"
+            if cvss.get("base_score") is not None else "غير متوفر في NVD"
+        )
+        kev_label = {
+            "yes": "مدرج في CISA KEV",
+            "no": "غير مدرج وقت جلب الكتالوج",
+            "unknown": "لم يتوفر مؤشر CISA",
+        }.get(candidate.get("kev_status"), "غير معروف")
+        conditions = []
+        for condition in candidate.get("configuration_matches", [])[:25]:
+            logic = " → ".join(str(value) for value in condition.get("logic_path", []))
+            bounds = [
+                f"{name}={condition.get(key)}"
+                for name, key in (
+                    ("من", "version_start_including"),
+                    ("من بعد", "version_start_excluding"),
+                    ("حتى", "version_end_including"),
+                    ("قبل", "version_end_excluding"),
+                )
+                if condition.get(key)
+            ]
+            conditions.append(
+                f"{condition.get('criteria')} · vulnerable={condition.get('vulnerable')} · "
+                f"{logic} · {'، '.join(bounds)}"
+            )
+        condition_html = (
+            "<ul>" + "".join(f"<li>{_e(value)}</li>" for value in conditions) + "</ul>"
+            if conditions else "<p class='muted'>لم تُرفق شروط applicability محللة في الاستجابة.</p>"
+        )
+        references = candidate.get("references") or []
+        reference_html = (
+            "<ul>" + "".join(f"<li>{_e(value)}</li>" for value in references[:12]) + "</ul>"
+            if references else "<p class='muted'>لم تُرفق مراجع إضافية.</p>"
+        )
+        kev = candidate.get("kev") or {}
+        kev_action = kev.get("required_action") if isinstance(kev, dict) else None
+        advisory_rows.append(
+            "<tr>"
+            f"<td><strong>{_e(candidate.get('cve_id'))}</strong><br>{_e(candidate.get('vuln_status'))}</td>"
+            f"<td>{cvss_label}</td>"
+            f"<td>{_e(kev_label)}<br>{_e(candidate.get('kev_catalog_version'))}</td>"
+            f"<td>{_e(candidate.get('cpe'))}</td>"
+            f"<td>{_e(candidate.get('published'))}<br>{_e(candidate.get('last_modified'))}</td>"
+            "</tr>"
+            "<tr><td colspan='5'>"
+            f"<p>{_e(candidate.get('description'))}</p>"
+            "<strong>شروط الانطباق كما وردت من NVD (راجع AND/OR):</strong>"
+            f"{condition_html}"
+            f"<p><strong>مؤشرات الضعف:</strong> {_e('، '.join(candidate.get('cwes') or []))}</p>"
+            f"<p><strong>إجراء CISA المطلوب عند وجود KEV:</strong> {_e(kev_action) if kev_action else 'لا يوجد إجراء KEV مرتبط أو لم يتوفر مؤشر KEV.'}</p>"
+            f"<strong>المراجع:</strong>{reference_html}"
+            f"<p class='muted'>{_e(candidate.get('assessment_note'))}</p>"
+            "</td></tr>"
+        )
+    advisory_body = "".join(advisory_rows) or (
+        "<tr><td colspan='5' class='empty'>لم تُجر مطابقة CPE مع NVD في هذه الجلسة.</td></tr>"
     )
 
     # Service playbooks are recommendations generated from observed, authorized
@@ -394,8 +479,16 @@ footer {{ color:var(--muted); text-align:center; font-size:12px; padding:18px; }
   <h2>الخدمات والمنافذ</h2>
   <p class="muted">الحالة والإصدار كما وردا في المصدر. في التحليل المحلي تعني listening/bound وجود مقبس محلي، ولا تثبت وحدها إمكانية الوصول من شبكة أخرى أو من الإنترنت.</p>
   <table>
-    <thead><tr><th>الأصل</th><th>البروتوكول</th><th>المنفذ</th><th>الحالة</th><th>الخدمة</th><th>المنتج</th><th>الإصدار</th><th>معلومات إضافية / عنوان الربط</th><th>المصدر</th></tr></thead>
+    <thead><tr><th>الأصل</th><th>البروتوكول</th><th>المنفذ</th><th>الحالة</th><th>الخدمة</th><th>المنتج</th><th>الإصدار</th><th>CPE المرصود</th><th>آخر رصد CPE</th><th>معلومات إضافية / عنوان الربط</th><th>المصدر</th></tr></thead>
     <tbody>{service_rows}</tbody>
+  </table>
+</section>
+<section class="panel">
+  <h2>مطابقة الثغرات والمراجع — مرشحات CPE</h2>
+  <p class="muted">كل سجل أدناه مرشح أعادته NVD عند الاستعلام عن CPE مرصود. هذا ليس إثباتاً أن الأصل متأثر؛ راجع شروط AND/OR والإصدار الدقيق ومكونات النظام مع المالك أو المورّد. حالة CISA KEV مؤشر استغلال معروف على مستوى CVE ولا تثبت انطباق CVE على هذا الأصل.</p>
+  <table>
+    <thead><tr><th>CVE / حالة NVD</th><th>CVSS المرجعي</th><th>CISA KEV</th><th>CPE</th><th>تاريخ النشر / التعديل</th></tr></thead>
+    <tbody>{advisory_body}</tbody>
   </table>
 </section>
 <section class="panel">
