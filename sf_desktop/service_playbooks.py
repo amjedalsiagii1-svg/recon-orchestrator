@@ -389,7 +389,7 @@ def build_service_playbooks(
         }:
             plan["status"] = "unsupported"
 
-        plan["display_command"] = plan.get("command")
+        plan.setdefault("display_command", plan.get("command"))
         plans.append(plan)
 
     return plans
