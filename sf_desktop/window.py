@@ -1236,6 +1236,10 @@ class MainWindow(QMainWindow):
             "recommended": "مقترح — غير منفذ",
             "blocked-context": "محجوب: بيانات المسار ناقصة",
             "unsupported": "لا توجد خطة مخصصة",
+            "executed-success": "نُفّذ: نجاح العملية",
+            "executed-failed": "نُفّذ: فشل",
+            "executed-timeout": "نُفّذ: انتهت المهلة",
+            "execution-incomplete": "سجل غير مكتمل",
         }
         for plan in plans:
             row = self.service_playbook_table.rowCount()
@@ -1255,8 +1259,10 @@ class MainWindow(QMainWindow):
                 item = QTableWidgetItem(str(value))
                 if col == 2:
                     item.setData(Qt.ItemDataRole.UserRole, plan.get("command"))
+                    item.setData(Qt.ItemDataRole.UserRole + 1, bool(plan.get("executed")))
                     item.setToolTip(
-                        "هذا أمر مقترح ولم يُنفّذ. انسخه فقط بعد مراجعة تفاصيله في التقرير."
+                        "الأمر المقترح لم يُنفّذ." if not plan.get("executed")
+                        else "سبق تنفيذ هذا الفحص؛ راجع نتيجته في سجل التنفيذ."
                     )
                 self.service_playbook_table.setItem(row, col, item)
         if plans:
@@ -1278,12 +1284,19 @@ class MainWindow(QMainWindow):
         row = self.service_playbook_table.currentRow()
         item = self.service_playbook_table.item(row, 2) if row >= 0 else None
         command = item.data(Qt.ItemDataRole.UserRole) if item else None
-        self.copy_service_playbook_button.setEnabled(bool(command))
+        already_executed = bool(item.data(Qt.ItemDataRole.UserRole + 1)) if item else False
+        self.copy_service_playbook_button.setEnabled(bool(command) and not already_executed)
 
     def _copy_service_playbook_command(self) -> None:
         row = self.service_playbook_table.currentRow()
         item = self.service_playbook_table.item(row, 2) if row >= 0 else None
         command = item.data(Qt.ItemDataRole.UserRole) if item else None
+        already_executed = bool(item.data(Qt.ItemDataRole.UserRole + 1)) if item else False
+        if already_executed:
+            self.service_playbook_status.setText(
+                "سبق تنفيذ هذا الفحص؛ راجع سجل التنفيذ بدلاً من تكراره."
+            )
+            return
         if not isinstance(command, str) or not command:
             self.service_playbook_status.setText(
                 "لا يوجد أمر قابل للنسخ لهذا الصف؛ الخدمة غير مدعومة أو بيانات المسار ناقصة."
