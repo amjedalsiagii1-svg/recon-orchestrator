@@ -34,7 +34,8 @@ SERVICE_XML = b"""<?xml version="1.0"?>
     <ports>
       <port protocol="tcp" portid="8080">
         <state state="open"/>
-        <service name="http" product="Example HTTP" version="1.2"/>
+        <service name="http" product="Example HTTP" version="1.2"
+                 cpe="cpe:2.3:a:example:http_server:1.2:*:*:*:*:*:*:*"/>
       </port>
     </ports>
   </host>
@@ -173,6 +174,65 @@ def test_complete_scope_first_workflow_records_outputs_and_resumes(
     monkeypatch.setattr(reporting, "PROJECT_ROOT", tmp_path)
     monkeypatch.setattr(environment, "PROJECT_ROOT", tmp_path)
     calls = install_fake_executor(monkeypatch, window_module)
+    cpe_value = "cpe:2.3:a:example:http_server:1.2:*:*:*:*:*:*:*"
+    monkeypatch.setattr(
+        window_module,
+        "fetch_kev_catalog",
+        lambda: {
+            "catalog_version": "test-2026.12",
+            "catalog_date": "2026-12-10",
+            "count": 1,
+            "index": {
+                "CVE-2026-12345": {
+                    "vendor": "Example",
+                    "product": "HTTP Server",
+                    "required_action": "Apply vendor updates.",
+                    "date_added": "2026-12-01",
+                }
+            },
+            "retrieved_at": "2026-12-10T00:00:00+00:00",
+        },
+    )
+    monkeypatch.setattr(
+        window_module,
+        "lookup_exact_cpe",
+        lambda selected_cpe, **kwargs: {
+            "cpe": selected_cpe,
+            "nvd_url": "https://services.nvd.nist.gov/rest/json/cves/2.0",
+            "nvd_timestamp": "2026-12-10T00:00:00.000",
+            "nvd_total_results": 1,
+            "nvd_results_truncated": False,
+            "retrieved_at": "2026-12-10T00:00:01+00:00",
+            "candidate_count": 1,
+            "kev_catalog_version": "test-2026.12",
+            "kev_catalog_date": "2026-12-10",
+            "kev_warning": None,
+            "assessment_note": "مرشح يتطلب مراجعة شروط الانطباق.",
+            "results": [{
+                "cve_id": "CVE-2026-12345",
+                "description": "Synthetic test candidate only.",
+                "published": "2026-12-01T00:00:00.000",
+                "last_modified": "2026-12-09T00:00:00.000",
+                "vuln_status": "Analyzed",
+                "cvss": {"base_score": 8.1, "severity": "HIGH", "version": "3.1"},
+                "cwes": ["CWE-79"],
+                "configuration_matches": [{
+                    "criteria": "cpe:2.3:a:example:http_server:*:*:*:*:*:*:*:*",
+                    "vulnerable": True,
+                    "logic_path": ["OR"],
+                    "version_end_excluding": "1.3",
+                }],
+                "references": ["https://nvd.nist.gov/vuln/detail/CVE-2026-12345"],
+                "nvd_url": "https://nvd.nist.gov/vuln/detail/CVE-2026-12345",
+                "cpe": selected_cpe,
+                "assessment_state": "candidate-needs-configuration-review",
+                "assessment_note": "مرشح فقط؛ راجع شروط الانطباق.",
+                "kev_status": "yes",
+                "kev": {"required_action": "Apply vendor updates."},
+                "kev_catalog_version": "test-2026.12",
+            }],
+        },
+    )
 
     window = MainWindow()
     try:
@@ -213,6 +273,11 @@ def test_complete_scope_first_workflow_records_outputs_and_resumes(
         window._run_service_scan()
         assert window.scan_services_table.rowCount() == 1
         assert window.scan_services_table.item(0, 2).text() == "8080"
+        assert window.scan_services_table.item(0, 7).text() == cpe_value
+        assert window.advisory_cpe_combo.count() == 1
+        assert window.advisory_cpe_combo.currentData() == (
+            "192.168.8.10", 8080, cpe_value
+        )
         assert window.service_playbook_table.rowCount() == 1
         assert "curl --head" in window.service_playbook_table.item(0, 2).text()
         assert window.service_playbook_table.item(0, 2).data(
@@ -230,10 +295,17 @@ def test_complete_scope_first_workflow_records_outputs_and_resumes(
         assert "/usr/bin/curl" in window.service_playbook_table.item(0, 2).text()
         assert not window.copy_service_playbook_button.isEnabled()
 
-        # Stage 7: create evidence-linked remediation notes, not automatic CVEs.
+        # Stage 7: query exact observed CPE against references; keep it a candidate.
+        window._lookup_selected_cpe_advisories()
+        assert window.advisory_table.rowCount() == 1
+        assert "مرشحات NVD: 1" in window.advisory_status.text()
+        assert "مرشح" in window.advisory_table.item(0, 3).text()
+
+        # Interpret protocol observations and the CPE candidate into a review plan.
         window._analyze_session_evidence()
-        assert window.remediation_table.rowCount() == 1
-        assert "لم تُنشأ CVE" in window.remediation_status.text()
+        assert window.remediation_table.rowCount() == 2
+        assert "مرشح CPE: CVE-2026-12345" in window.remediation_table.item(1, 1).text()
+        assert "شروط NVD المركبة" in window.remediation_table.item(1, 3).text()
 
         # Stage 8: report and QA.
         window._generate_report()
@@ -247,6 +319,10 @@ def test_complete_scope_first_workflow_records_outputs_and_resumes(
         assert "الأمر الفعلي المسجل" in report_text
         assert "نُفّذ بنجاح على مستوى العملية" in report_text
         assert "SF_HTTP_STATUS:200" in report_text
+        assert "CVE-2026-12345" in report_text
+        assert cpe_value in report_text
+        assert "مدرج في CISA KEV" in report_text
+        assert "مرشح مرجعي غير محسوم" in report_text
         assert "الخطوة التالية" in report_text
         window._run_quality_review()
         assert window.quality_table.rowCount() == 9
@@ -263,6 +339,7 @@ def test_complete_scope_first_workflow_records_outputs_and_resumes(
         assert resumed.scan_services_table.rowCount() == 1
         assert resumed.service_playbook_table.rowCount() == 1
         assert resumed.verification_table.rowCount() == 1
+        assert resumed.advisory_table.rowCount() == 1
         assert "يوجد تقرير محفوظ" in resumed.report_status.text()
     finally:
         resumed.close()
