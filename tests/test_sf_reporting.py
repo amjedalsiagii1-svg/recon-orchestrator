@@ -378,7 +378,7 @@ def test_report_shows_observed_cpe_and_conservative_nvd_kev_candidates(tmp_path)
     assert "CVE-2021-41773" in content
     assert "9.8 / CRITICAL" in content
     assert "مدرج في CISA KEV" in content
-    assert "version_end_excluding=2.4.50" in content
+    assert "قبل=2.4.50" in content
     assert "مرشح مرجعي غير محسوم" in content
     assert "ليس تأكيداً أن الأصل متأثر" in content
     assert "Apply vendor updates and mitigations." in content
