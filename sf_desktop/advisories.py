@@ -307,11 +307,40 @@ def parse_nvd_cpe_response(
     return results
 
 
+def fetch_kev_catalog(
+    *,
+    fetcher: Callable[[str, dict[str, str]], bytes] = _json_fetcher,
+) -> dict[str, Any]:
+    """Retrieve and validate the official CISA KEV catalog snapshot."""
+    headers = {
+        "Accept": "application/json",
+        "User-Agent": "SF-Desktop/0.5 defensive vulnerability correlation",
+    }
+    try:
+        raw = fetcher(CISA_KEV_FEED, headers)
+        payload = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise AdvisoryLookupError(f"استجابة CISA KEV ليست JSON صالحاً: {exc}") from exc
+    except (OSError, ValueError, AdvisoryLookupError) as exc:
+        if isinstance(exc, AdvisoryLookupError):
+            raise
+        raise AdvisoryLookupError(f"تعذر جلب CISA KEV: {exc}") from exc
+    index = parse_cisa_kev(payload)
+    return {
+        "catalog_version": str(payload.get("catalogVersion") or "")[:80],
+        "catalog_date": str(payload.get("dateReleased") or "")[:40],
+        "count": len(index),
+        "index": index,
+        "retrieved_at": utc_now(),
+    }
+
+
 def lookup_exact_cpe(
     cpe: str,
     *,
     fetcher: Callable[[str, dict[str, str]], bytes] = _json_fetcher,
     api_key: str | None = None,
+    kev_payload: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Query NVD for one exact CPE and enrich returned CVEs with CISA KEV status.
 
@@ -326,7 +355,7 @@ def lookup_exact_cpe(
     key = (api_key or os.environ.get("NVD_API_KEY") or "").strip()
     if key:
         headers["apiKey"] = key
-    query = urlencode({"cpeName": exact_cpe, "resultsPerPage": MAX_CVE_RESULTS, "noRejected": ""})
+    query = urlencode({"cpeName": exact_cpe, "resultsPerPage": MAX_CVE_RESULTS})
     nvd_url = f"{NVD_CVE_API}?{query}"
     try:
         nvd_raw = fetcher(nvd_url, headers)
@@ -342,17 +371,25 @@ def lookup_exact_cpe(
     kev_version = None
     kev_date = None
     kev_warning = None
-    try:
-        kev_raw = fetcher(
-            CISA_KEV_FEED,
-            {"Accept": "application/json", "User-Agent": "SF-Desktop/0.5 defensive vulnerability correlation"},
-        )
-        kev_payload = json.loads(kev_raw.decode("utf-8"))
-        kev_index = parse_cisa_kev(kev_payload)
-        kev_version = str(kev_payload.get("catalogVersion") or "")[:80]
-        kev_date = str(kev_payload.get("dateReleased") or "")[:40]
-    except (OSError, ValueError, UnicodeDecodeError, json.JSONDecodeError, AdvisoryLookupError) as exc:
-        kev_warning = f"تعذر تحديث مؤشر CISA KEV؛ حالة الاستغلال تبقى غير معروفة: {exc}"
+    if kev_payload is not None:
+        try:
+            kev_index = parse_cisa_kev(kev_payload)
+            kev_version = str(kev_payload.get("catalogVersion") or "")[:80]
+            kev_date = str(kev_payload.get("dateReleased") or "")[:40]
+        except AdvisoryLookupError as exc:
+            kev_warning = f"تعذر تفسير مؤشر CISA KEV؛ حالة الاستغلال تبقى غير معروفة: {exc}"
+    else:
+        try:
+            kev_raw = fetcher(
+                CISA_KEV_FEED,
+                {"Accept": "application/json", "User-Agent": "SF-Desktop/0.5 defensive vulnerability correlation"},
+            )
+            kev_payload_loaded = json.loads(kev_raw.decode("utf-8"))
+            kev_index = parse_cisa_kev(kev_payload_loaded)
+            kev_version = str(kev_payload_loaded.get("catalogVersion") or "")[:80]
+            kev_date = str(kev_payload_loaded.get("dateReleased") or "")[:40]
+        except (OSError, ValueError, UnicodeDecodeError, json.JSONDecodeError, AdvisoryLookupError) as exc:
+            kev_warning = f"تعذر تحديث مؤشر CISA KEV؛ حالة الاستغلال تبقى غير معروفة: {exc}"
 
     timestamp = str(nvd_payload.get("timestamp") or "")[:40] or utc_now()
     results = parse_nvd_cpe_response(
@@ -366,6 +403,7 @@ def lookup_exact_cpe(
         "nvd_url": nvd_url,
         "nvd_timestamp": timestamp,
         "nvd_total_results": int(nvd_payload.get("totalResults") or len(results)),
+        "nvd_results_truncated": int(nvd_payload.get("totalResults") or 0) > MAX_CVE_RESULTS,
         "retrieved_at": utc_now(),
         "results": results,
         "kev_catalog_version": kev_version,
