@@ -338,6 +338,192 @@ def test_https_head_keeps_certificate_validation_enabled(tmp_path, monkeypatch):
 
 
 
+
+def _add_observed_service(store, session_id, services, target="192.168.8.10"):
+    store.import_inventory(
+        session_id,
+        source_name="Nmap authorized service scan",
+        source_type="authorized-scan",
+        sha256=hashlib.sha256(
+            repr((target, services)).encode("utf-8")
+        ).hexdigest(),
+        assets=[{
+            "ip": target,
+            "hostname": None,
+            "mac": None,
+            "vendor": None,
+            "state": "up",
+        }],
+        services=[
+            {
+                "ip": target,
+                "protocol": "tcp",
+                "state": "open",
+                "product": None,
+                "version": None,
+                "extra_info": None,
+                **item,
+            }
+            for item in services
+        ],
+        authorization_confirmed=True,
+    )
+
+
+def test_ssh_banner_check_is_single_source_bound_and_sends_no_credentials(tmp_path, monkeypatch):
+    store, session_id = _store(tmp_path)
+    _add_observed_service(store, session_id, [{"port": 22, "name": "ssh"}])
+    calls = []
+    monkeypatch.setattr(
+        "sf_desktop.execution.shutil.which",
+        lambda program: f"/usr/bin/{program}",
+    )
+
+    def fake_runner(argv, timeout):
+        calls.append((tuple(argv), timeout))
+        if "route" in argv and "get" in argv:
+            return subprocess.CompletedProcess(
+                argv, 0, stdout="192.168.8.10 dev eth0 src 192.168.8.20", stderr=""
+            )
+        return subprocess.CompletedProcess(
+            argv, 0, stdout="SSH-2.0-OpenSSH_9.2", stderr=""
+        )
+
+    executor = CommandExecutor(
+        store, session_id,
+        scope=ScopePolicy.from_values(["192.168.8.0/24"]),
+        authorization_confirmed=True,
+        process_runner=fake_runner,
+    )
+    result = executor.run_service_metadata_check(
+        "192.168.8.10", 22, service_kind="ssh"
+    )
+
+    assert result.status == "success"
+    assert "Banner" in result.interpretation
+    argv, timeout = next(item for item in calls if item[0][0] == "/usr/bin/nc")
+    assert "-s" in argv and argv[argv.index("-s") + 1] == "192.168.8.20"
+    assert "-w" in argv and argv[argv.index("-w") + 1] == "5"
+    assert not any(value.lower() in {"password", "passwd", "username", "user"} for value in argv)
+    assert timeout == 8.0
+    record = store.list_command_runs(session_id)[-1]
+    assert record["check_id"] == "service.ssh-banner"
+    assert record["phase_id"] == "p6"
+    assert record["metadata"]["credentials_sent"] is False
+    assert record["status"] == "success"
+
+
+def test_ftp_and_smtp_checks_only_read_initial_greetings(tmp_path, monkeypatch):
+    store, session_id = _store(tmp_path)
+    _add_observed_service(
+        store, session_id,
+        [{"port": 21, "name": "ftp"}, {"port": 25, "name": "smtp"}],
+    )
+    calls = []
+    monkeypatch.setattr(
+        "sf_desktop.execution.shutil.which",
+        lambda program: f"/usr/bin/{program}",
+    )
+
+    def fake_runner(argv, timeout):
+        calls.append(tuple(argv))
+        if "route" in argv and "get" in argv:
+            return subprocess.CompletedProcess(
+                argv, 0, stdout="192.168.8.10 dev eth0 src 192.168.8.20", stderr=""
+            )
+        return subprocess.CompletedProcess(argv, 0, stdout="220 mail.example ESMTP", stderr="")
+
+    executor = CommandExecutor(
+        store, session_id,
+        scope=ScopePolicy.from_values(["192.168.8.0/24"]),
+        authorization_confirmed=True,
+        process_runner=fake_runner,
+    )
+    ftp = executor.run_service_metadata_check("192.168.8.10", 21, service_kind="ftp")
+    smtp = executor.run_service_metadata_check("192.168.8.10", 25, service_kind="smtp")
+
+    assert ftp.status == smtp.status == "success"
+    assert "FTP" in ftp.interpretation
+    assert "SMTP" in smtp.interpretation
+    nc_calls = [call for call in calls if call[0] == "/usr/bin/nc"]
+    assert len(nc_calls) == 2
+    assert all("-s" in call and call[call.index("-s") + 1] == "192.168.8.20" for call in nc_calls)
+    assert all("-w" in call and call[call.index("-w") + 1] == "5" for call in nc_calls)
+    assert not any("USER" in call or "PASS" in call or "EHLO" in call for call in nc_calls)
+    records = store.list_command_runs(session_id)
+    assert {item["check_id"] for item in records if item["phase_id"] == "p6"} == {
+        "service.ftp-banner", "service.smtp-banner",
+    }
+
+
+def test_dns_check_is_one_tcp_question_bound_to_the_selected_source(tmp_path, monkeypatch):
+    store, session_id = _store(tmp_path)
+    _add_observed_service(store, session_id, [{"port": 53, "name": "domain"}])
+    calls = []
+    monkeypatch.setattr(
+        "sf_desktop.execution.shutil.which",
+        lambda program: f"/usr/bin/{program}",
+    )
+
+    def fake_runner(argv, timeout):
+        calls.append(tuple(argv))
+        if "route" in argv and "get" in argv:
+            return subprocess.CompletedProcess(
+                argv, 0, stdout="192.168.8.10 dev eth0 src 192.168.8.20", stderr=""
+            )
+        return subprocess.CompletedProcess(
+            argv, 0,
+            stdout=";; ->>HEADER<<- opcode: QUERY, status: NOERROR, id: 1\\n"
+                   ";; QUESTION SECTION:\\n;example.com. IN A\\n",
+            stderr="",
+        )
+
+    executor = CommandExecutor(
+        store, session_id,
+        scope=ScopePolicy.from_values(["192.168.8.0/24"]),
+        authorization_confirmed=True,
+        process_runner=fake_runner,
+    )
+    result = executor.run_service_metadata_check(
+        "192.168.8.10", 53, service_kind="dns"
+    )
+
+    assert result.status == "success"
+    assert "NOERROR" in result.interpretation
+    argv = next(call for call in calls if call[0] == "/usr/bin/dig")
+    assert argv[argv.index("-b") + 1] == "192.168.8.20"
+    assert "+tcp" in argv
+    assert "@192.168.8.10" in argv
+    assert "example.com" in argv
+    assert "AXFR" not in " ".join(argv)
+    record = store.list_command_runs(session_id)[-1]
+    assert record["check_id"] == "service.dns-query"
+    assert record["metadata"]["single_check"] is True
+
+
+def test_protocol_check_rejects_service_name_mismatch_before_network_io(tmp_path, monkeypatch):
+    store, session_id = _store(tmp_path)
+    _add_observed_service(store, session_id, [{"port": 8080, "name": "http"}])
+    calls = []
+    monkeypatch.setattr(
+        "sf_desktop.execution.shutil.which",
+        lambda program: f"/usr/bin/{program}",
+    )
+    executor = CommandExecutor(
+        store, session_id,
+        scope=ScopePolicy.from_values(["192.168.8.0/24"]),
+        authorization_confirmed=True,
+        process_runner=lambda argv, timeout: calls.append(tuple(argv)),
+    )
+
+    with pytest.raises(PermissionError, match="اسم البروتوكول المطلوب"):
+        executor.run_service_metadata_check(
+            "192.168.8.10", 8080, service_kind="ssh"
+        )
+    assert calls == []
+    assert store.list_command_runs(session_id) == []
+
+
 def test_route_lookup_is_recorded_and_used_for_egress_interface(tmp_path, monkeypatch):
     store, session_id = _store(tmp_path)
     calls = []
