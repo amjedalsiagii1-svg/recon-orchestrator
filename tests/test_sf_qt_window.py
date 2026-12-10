@@ -213,6 +213,11 @@ def test_complete_scope_first_workflow_records_outputs_and_resumes(
         window._run_service_scan()
         assert window.scan_services_table.rowCount() == 1
         assert window.scan_services_table.item(0, 2).text() == "8080"
+        assert window.service_playbook_table.rowCount() == 1
+        assert "curl --head" in window.service_playbook_table.item(0, 2).text()
+        assert window.service_playbook_table.item(0, 2).data(
+            window_module.Qt.ItemDataRole.UserRole
+        )
         assert any("-sT" in call for call in calls)
 
         # Stage 6: HTTP HEAD is available only for the open service just observed.
@@ -251,6 +256,7 @@ def test_complete_scope_first_workflow_records_outputs_and_resumes(
         assert resumed.scope_values == ["192.168.8.0/24"]
         assert resumed.selected_targets == ["192.168.8.10"]
         assert resumed.scan_services_table.rowCount() == 1
+        assert resumed.service_playbook_table.rowCount() == 1
         assert resumed.verification_table.rowCount() == 1
         assert "يوجد تقرير محفوظ" in resumed.report_status.text()
     finally:
