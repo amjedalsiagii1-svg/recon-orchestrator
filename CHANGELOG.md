@@ -10,13 +10,24 @@
 ### Added
 - SQLite execution ledger that records actual argument vectors, start/end, return code, timeouts, redacted stdout/stderr, expected results, interpretation, next step, and output hash.
 - Bounded Nmap host discovery and TCP connect/service identification profiles.
-- Evidence-driven, non-executed service playbooks for observed HTTP/HTTPS, SSH, FTP, SMTP and DNS services, with route context, prerequisites, success/failure output expectations, recovery guidance and conditional next steps.
-- Service playbooks are shown separately from the actual execution ledger and never infer a protocol from the port number alone.
-- HTTP/HTTPS HEAD verification for previously observed open TCP services, preserving TLS certificate validation.
-- HTML execution cards that show actual commands and output rather than presenting a generic command catalogue.
+- Bounded, source-bound metadata checks for HTTP/HTTPS HEAD, SSH identification, FTP/SMTP initial greetings, and one DNS A query over TCP; these are gated by the exact previously observed open authorized service.
+- Evidence-driven service playbooks with route context, prerequisites, expected success output, failure signatures/recovery, and next steps; proposed commands remain separate from the actual execution ledger.
+- Nmap CPE 2.3 capture and persistence in the service inventory, including migration of existing SQLite databases.
+- User-triggered exact-CPE queries to NVD CVE API 2.0; only the CPE identifier is sent, not target/session data.
+- Local caching of NVD responses and CISA KEV catalogue snapshots with source, retrieval timestamp and SHA-256 integrity metadata.
+- CPE candidate records in the UI and HTML report, preserving CVSS, KEV state, version bounds, AND/OR applicability paths, references and an explicit candidate-only caveat.
+- Evidence-linked remediation review for protocol observations and CPE candidates, including a package/build review path and post-remediation verification guidance.
+- HTML cards that distinguish actual commands/results from proposed checks and CVE candidates from confirmed findings.
+
+### Validation
+- Local foundation suite: 86 tests pass on Python 3.11, 3.12 and 3.14.
+- Headless Qt suite: 19 tests pass on Python 3.12 and 3.14.
+- The integrated UI test covers scope-first collection, target selection, service CPE capture, mocked NVD/KEV correlation, remediation review, report generation and session restoration.
 
 ### Safety and accuracy
 - No severity or CVE is inferred from a port number alone.
+- NVD CPE matches are candidate records only; the implementation does not claim complete semantic evaluation of all AND/OR configuration requirements, distribution backports or service configuration prerequisites.
+- CISA KEV status is a threat-priority indicator, not proof that a particular target is affected.
 - A successful process exit is not represented as a secure target.
 - Missing responses are treated as inconclusive, not proof that a device is absent.
 - No exploitation, credential guessing, DoS, stealth scans, unrestricted NSE, or UDP sweep is enabled.
