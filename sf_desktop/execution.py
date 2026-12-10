@@ -296,6 +296,59 @@ def _interpret_success(check_id: str, output: str) -> str:
                 f"الخدمات المرصودة: {'؛ '.join(open_ports) or 'لم تظهر منافذ مفتوحة في هذا الملف'}. "
                 "النتيجة محدودة بالمنافذ والطريقة والوقت المسجل في هذا الفحص."
             )
+        if check_id == "service.ssh-banner":
+            banner = next(
+                (line.strip() for line in output.splitlines()
+                 if line.strip().startswith(("SSH-2.0-", "SSH-1.99-"))),
+                None,
+            )
+            if banner:
+                return (
+                    f"أعلن الخادم عن تعريف SSH: {banner}. "
+                    "هذا Banner مرصود فقط، ولا يثبت إصدار الحزمة المثبتة أو انطباق CVE."
+                )
+            return (
+                "اكتمل اتصال TCP على مستوى الأمر لكن لم يظهر سطر SSH identification قابل للتحليل. "
+                "قد يكون Banner معطلاً أو متأخراً؛ النتيجة غير حاسمة."
+            )
+        if check_id in {"service.ftp-banner", "service.smtp-banner"}:
+            banner = next(
+                (line.strip() for line in output.splitlines() if line.strip()),
+                None,
+            )
+            service_label = "FTP" if check_id == "service.ftp-banner" else "SMTP"
+            if banner and banner.startswith("220"):
+                return (
+                    f"استقبل SF رسالة ترحيب {service_label}: {banner[:300]}. "
+                    "سطر الترحيب دليل تعريف أولي وليس حكماً على أمان الخدمة."
+                )
+            if banner:
+                return (
+                    f"أعاد المنفذ نصاً أولياً لكنه لا يبدأ برمز الترحيب المتوقع 220: {banner[:300]}. "
+                    "تحقق من تعريف الخدمة قبل أي استنتاج."
+                )
+            return (
+                f"اكتمل اتصال TCP تقنياً دون استقبال رسالة ترحيب {service_label} قابلة للتحليل. "
+                "النتيجة غير حاسمة."
+            )
+        if check_id == "service.dns-query":
+            match = re.search(r"\bstatus:\s*([A-Z]+)", output)
+            if not match:
+                return (
+                    "اكتمل dig تقنياً لكن لم يُستخرج رمز استجابة DNS من الخرج. "
+                    "راجع stdout وstderr؛ لا تعتبره نجاحاً وظيفياً."
+                )
+            dns_status = match.group(1)
+            explanation = {
+                "NOERROR": "أعاد خادم DNS استجابة NOERROR؛ افحص ANSWER SECTION وعدد السجلات.",
+                "REFUSED": "رفض الخادم الاستعلام وفق سياسته؛ قد يكون ذلك صحيحاً لخادم سلطوي.",
+                "SERVFAIL": "تعذر على خادم DNS إكمال الاستعلام؛ راجع إعدادات upstream وسجلات الخادم.",
+                "NXDOMAIN": "أفاد الخادم أن الاسم المطلوب غير موجود؛ الخدمة استجابت لكن الاسم غير موجود.",
+            }.get(dns_status, "أعاد الخادم حالة DNS تحتاج إلى تفسير وفق وظيفته وسياسة مالكه.")
+            return (
+                f"حالة استجابة DNS: {dns_status}. {explanation} "
+                "هذا استعلام واحد ولا يتضمن Zone Transfer أو تعداد سجلات."
+            )
         if check_id in {"service.http-head", "service.https-head"}:
             match = re.search(r"SF_HTTP_STATUS:(\d{3})", output)
             remote = re.search(r"SF_REMOTE_IP:([^\s]+)", output)
@@ -545,12 +598,18 @@ class CommandExecutor:
         if isinstance(port, bool) or not isinstance(port, int) or not 1 <= port <= 65535:
             raise ValueError("منفذ الخدمة غير صالح")
 
+        http_names = (
+            {"http", "http-alt", "http-proxy"}
+            if scheme == "http" else {"https", "ssl/http"}
+        )
         observed = [
             item for item in self.store.list_services(self.session_id)
             if item.get("ip") == target
             and item.get("protocol") == "tcp"
             and item.get("port") == port
             and item.get("state") == "open"
+            and item.get("source_type") == "authorized-scan"
+            and str(item.get("name") or "").strip().lower() in http_names
         ]
         if not observed:
             raise PermissionError(
@@ -610,6 +669,162 @@ class CommandExecutor:
                 "egress_interface": interface,
                 "source_ip": source_ip,
                 "route_lookup_run_id": route_run_id,
+            },
+        )
+
+    def run_service_metadata_check(
+        self, target: str, port: int, *, service_kind: str
+    ) -> ExecutionResult:
+        """Run one bounded, read-only protocol check for an observed open service."""
+        self._require_authorized_target(target)
+        if isinstance(port, bool) or not isinstance(port, int) or not 1 <= port <= 65535:
+            raise ValueError("منفذ الخدمة غير صالح")
+
+        supported = {
+            "ssh": {
+                "names": {"ssh"},
+                "check_id": "service.ssh-banner",
+                "title": "قراءة تعريف SSH الأولي",
+                "purpose": (
+                    "اتصال TCP واحد لقراءة سطر SSH identification فقط. "
+                    "لا تُرسل بيانات اعتماد أو أوامر SSH."
+                ),
+                "expected": (
+                    "A server identification line beginning with SSH-2.0- or SSH-1.99- when disclosed.",
+                    "No banner is inconclusive; it is not evidence that SSH is secure or absent.",
+                ),
+                "success_next": (
+                    "سجّل Banner كدليل أولي فقط، ثم قارنه مع مخزون المورّد أو خط أساس المالك. "
+                    "لا تستخدمه وحده لإثبات إصدار حزمة أو CVE."
+                ),
+                "failure_next": (
+                    "راجع حالة المنفذ والمسار والواجهة. إذا لم تدعم nc خيار -s فلا تحذف ربط المصدر؛ "
+                    "اترك التحقق غير منفذ أو استخدم أداة تمت مراجعتها."
+                ),
+                "timeout": 8.0,
+            },
+            "ftp": {
+                "names": {"ftp"},
+                "check_id": "service.ftp-banner",
+                "title": "قراءة رسالة ترحيب FTP",
+                "purpose": (
+                    "اتصال TCP واحد لقراءة رسالة ترحيب FTP الأولية فقط. "
+                    "لا يرسل USER أو PASS أو أوامر تغيير."
+                ),
+                "expected": (
+                    "An FTP greeting line commonly begins with 220.",
+                    "A TCP connection without a greeting is an inconclusive protocol observation.",
+                ),
+                "success_next": (
+                    "احفظ Banner كما ورد. راجع مع مالك الخدمة سياسة تعطيل FTP غير المشفر أو اعتماد "
+                    "نقل مشفر مناسب؛ لا تحاول تسجيل الدخول."
+                ),
+                "failure_next": (
+                    "ميّز بين رفض الاتصال والمهلة وعدم ظهور Banner. راجع الخدمة والمسار ثم أعد الفحص المحدود إن لزم."
+                ),
+                "timeout": 8.0,
+            },
+            "smtp": {
+                "names": {"smtp"},
+                "check_id": "service.smtp-banner",
+                "title": "قراءة رسالة ترحيب SMTP",
+                "purpose": (
+                    "اتصال TCP واحد لقراءة رسالة الترحيب SMTP فقط. "
+                    "لا يرسل EHLO أو رسالة بريد أو بيانات اعتماد."
+                ),
+                "expected": (
+                    "An SMTP greeting line commonly begins with 220.",
+                    "A 421 greeting may indicate temporary service unavailability.",
+                ),
+                "success_next": (
+                    "سجّل Banner كما ورد. قارن متطلبات TLS وسياسة الإرسال مع مالك الخدمة؛ "
+                    "لا ترسل رسائل اختبار ولا بيانات اعتماد."
+                ),
+                "failure_next": (
+                    "راجع حالة المنفذ والواجهة والمسار. غياب Banner لا يثبت وجود مشكلة أمنية."
+                ),
+                "timeout": 8.0,
+            },
+            "dns": {
+                "names": {"domain", "dns"},
+                "check_id": "service.dns-query",
+                "title": "استعلام DNS واحد عبر TCP",
+                "purpose": (
+                    "سؤال DNS قياسي واحد عن A لـ example.com عبر TCP. "
+                    "لا ينفذ AXFR أو تعداد نطاق أو اختبار تضخيم."
+                ),
+                "expected": (
+                    "A DNS response header with a status such as NOERROR, REFUSED, SERVFAIL or NXDOMAIN.",
+                    "REFUSED can be correct for an authoritative-only resolver.",
+                ),
+                "success_next": (
+                    "فسّر رمز الاستجابة وفق وظيفة الخادم. NOERROR وREFUSED وSERVFAIL وNXDOMAIN "
+                    "حالات مختلفة ولا تُدمج في حكم أمني واحد."
+                ),
+                "failure_next": (
+                    "راجع دعم TCP/53 وقواعد الوصول والمسار. لا تستبدل الفشل بطلب Zone Transfer أو استعلامات كثيفة."
+                ),
+                "timeout": 8.0,
+            },
+        }
+        spec = supported.get(service_kind)
+        if spec is None:
+            raise ValueError("نوع التحقق البروتوكولي غير مدعوم")
+        observed = [
+            item for item in self.store.list_services(self.session_id)
+            if item.get("ip") == target
+            and item.get("protocol") == "tcp"
+            and item.get("port") == port
+            and item.get("state") == "open"
+            and item.get("source_type") == "authorized-scan"
+            and str(item.get("name") or "").strip().lower() in spec["names"]
+        ]
+        if not observed:
+            raise PermissionError(
+                "رُفض التحقق: لم تُرصد خدمة مفتوحة من فحص مصرح وباسم البروتوكول المطلوب في هذه الجلسة."
+            )
+
+        interface, source_ip, route_run_id = self._resolve_egress_interface(target)
+        if not source_ip:
+            raise RuntimeError(
+                f"لم يحدد جدول التوجيه عنوان مصدر للواجهة {interface}؛ أُوقف الاتصال قبل الإرسال."
+            )
+        executable_name = "dig" if service_kind == "dns" else "nc"
+        executable = shutil.which(executable_name)
+        if service_kind == "dns":
+            argv = (
+                executable or "dig",
+                "-b", source_ip,
+                "+tcp", "+time=2", "+tries=1",
+                f"@{target}", "-p", str(port), "example.com", "A",
+            )
+        else:
+            argv = (
+                executable or "nc",
+                "-nv", "-w", "5", "-s", source_ip,
+                target, str(port),
+            )
+
+        return self._execute(
+            check_id=spec["check_id"],
+            phase_id="p6",
+            title=spec["title"],
+            argv=argv,
+            target=f"{target}:{port}",
+            timeout=spec["timeout"],
+            purpose=spec["purpose"],
+            expected=spec["expected"],
+            success_next=spec["success_next"],
+            failure_next=spec["failure_next"],
+            metadata={
+                "execution_class": "authorized-nondestructive-protocol-check",
+                "method": service_kind,
+                "port": port,
+                "egress_interface": interface,
+                "source_ip": source_ip,
+                "route_lookup_run_id": route_run_id,
+                "single_check": True,
+                "credentials_sent": False,
             },
         )
 
