@@ -8,6 +8,7 @@ import pytest
 
 from sf_desktop.advisories import (
     AdvisoryLookupError,
+    fetch_kev_catalog,
     lookup_exact_cpe,
     parse_cisa_kev,
     parse_nvd_cpe_response,
@@ -145,8 +146,11 @@ def test_lookup_sends_only_exact_cpe_to_nvd_and_uses_cisa_feed():
         CPE,
         fetcher=fetcher,
         api_key="test-key",
+        kev_index=parse_cisa_kev(kev_payload()),
+        kev_catalog_version="2026.12.08",
+        kev_catalog_date="2026-12-08T00:00:00.000Z",
     )
-    assert len(calls) == 2
+    assert len(calls) == 1
     nvd_url, nvd_headers = calls[0]
     query = parse_qs(urlparse(nvd_url).query)
     assert query["cpeName"] == [CPE]
@@ -170,3 +174,18 @@ def test_rejected_cve_records_are_not_reported_as_candidates():
 def test_bad_nvd_response_fails_closed():
     with pytest.raises(AdvisoryLookupError):
         parse_nvd_cpe_response(CPE, {"vulnerabilities": "bad"})
+
+
+def test_fetch_kev_catalog_returns_normalized_cacheable_snapshot():
+    calls = []
+
+    def fetcher(url, headers):
+        calls.append(url)
+        return json.dumps(kev_payload()).encode("utf-8")
+
+    result = fetch_kev_catalog(fetcher=fetcher)
+    assert len(calls) == 1
+    assert result["catalog_version"] == "2026.12.08"
+    assert result["count"] == 1
+    assert result["index"]["CVE-2021-41773"]["vendor"] == "Apache"
+    assert result["retrieved_at"]
