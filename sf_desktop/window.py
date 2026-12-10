@@ -1542,9 +1542,82 @@ class MainWindow(QMainWindow):
                     ),
                 })
 
+        for record in self._session_evidence():
+            if record.get("source") != "nvd-cpe-correlation":
+                continue
+            payload = record.get("payload") or {}
+            candidate = payload.get("candidate") or {}
+            if not candidate:
+                observations.append({
+                    "asset": f"{payload.get('target', 'هدف غير محدد')}:{payload.get('port', '—')}",
+                    "observation": "لم تُرجع NVD مرشحات CPE وقت الاستعلام",
+                    "meaning": (
+                        "عدم ظهور نتيجة في استعلام CPE واحد لا يثبت خلو المنتج من الثغرات. "
+                        "قد لا يكون CPE موجوداً في قاعدة NVD أو قد لا تتوفر بيانات إصدار كافية."
+                    ),
+                    "action": (
+                        "راجع مخزون المنتج/الإصدار من مصدر المالك أو SBOM، وتحقق من أن Nmap "
+                        "قد أعاد CPE دقيقاً. لا تحول غياب النتائج إلى حكم أمان."
+                    ),
+                    "verify": (
+                        "بعد تحديث مخزون المنتج أو بيانات CPE، أعد الاستعلام المرجعي وسجل وقت "
+                        "المراجعة ومصدر البيانات الجديد."
+                    ),
+                })
+                continue
+
+            cve_id = str(candidate.get("cve_id") or "CVE غير محدد")
+            cpe = str(payload.get("cpe") or candidate.get("cpe") or "CPE غير محدد")
+            kev_status = candidate.get("kev_status", "unknown")
+            kev_note = (
+                "CISA KEV: مدرج في الكتالوج؛ مؤشر أولوية على مستوى CVE."
+                if kev_status == "yes" else
+                "CISA KEV: غير مدرج في اللقطة المستخدمة."
+                if kev_status == "no" else
+                "CISA KEV: غير معروف؛ لم يتوفر تحقق من الكتالوج."
+            )
+            configurations = candidate.get("configuration_matches") or []
+            logic = sorted({
+                " → ".join(str(part) for part in item.get("logic_path", []))
+                for item in configurations if item.get("logic_path")
+            })
+            version_bounds = []
+            for item in configurations[:20]:
+                for key, label in (
+                    ("version_start_including", "من"),
+                    ("version_start_excluding", "بعد"),
+                    ("version_end_including", "حتى"),
+                    ("version_end_excluding", "قبل"),
+                ):
+                    if item.get(key):
+                        version_bounds.append(f"{label} {item[key]}")
+            observations.append({
+                "asset": f"{payload.get('target', 'هدف غير محدد')}:{payload.get('port', '—')}",
+                "observation": f"مرشح CPE: {cve_id}",
+                "meaning": (
+                    f"أعادت NVD هذا المعرف عند استعلام CPE {cpe}. "
+                    f"{kev_note} النتيجة مرشح وليست إثباتاً أن الأصل متأثر؛ "
+                    "تحتاج شروط configurations وإصدار الحزمة الفعلي والسياق إلى مراجعة."
+                ),
+                "action": (
+                    "تحقق من المنتج والحزمة والإصدار/مراجعة البناء لدى مالك الأصل أو من SBOM/مصدر المورّد. "
+                    "راجع شروط NVD المركبة ("
+                    + (", ".join(logic) if logic else "منطق غير متوفر")
+                    + ") وحدود الإصدارات ("
+                    + ("، ".join(sorted(set(version_bounds))) if version_bounds else "غير محددة")
+                    + "). طابقها مع نشرة المورّد وتحديثات التوزيعة/backport قبل اعتماد Finding. "
+                    "إذا تأكد التأثر، خطط لتحديث أمني معتمد وفق نافذة التغيير؛ لا تنفذ استغلالاً للتحقق."
+                ),
+                "verify": (
+                    "بعد التحديث، اجمع إصدار الحزمة/البناء من مصدر المالك أو مخزون البرامج، "
+                    "ثم أعد فحص تعريف الخدمة وCPE. تحقق من أن الإصدار/البناء أصبح ضمن الإصدار المصحح "
+                    "أو أن المورّد وثّق عدم الانطباق، وأعد مطابقة NVD."
+                ),
+            })
+
         if not observations:
             self.remediation_status.setText(
-                "لا توجد نتائج تحقق بروتوكولي في الجلسة بعد. نفّذ تحققاً محدوداً على خدمة مفتوحة أولاً."
+                "لا توجد ملاحظات بروتوكولية أو مرشحات مرجعية في الجلسة بعد."
             )
             return
 
@@ -1568,8 +1641,8 @@ class MainWindow(QMainWindow):
                 },
             )
         self.remediation_status.setText(
-            f"تم تفسير {len(observations)} نتيجة بروتوكولية كملاحظات مرتبطة بالأدلة. "
-            "لم تُنشأ CVE أو درجة خطورة بلا مطابقة موثوقة."
+            f"تم تفسير {len(observations)} ملاحظة بروتوكولية أو مرشح مرجعي وربطها بخطوات مراجعة. "
+            "مرشحات CPE لا تصبح Findings مؤكدة دون تحقق شروط المنتج والإصدار والإعداد."
         )
 
     # ---- Stage 8: report and quality -----------------------------------
