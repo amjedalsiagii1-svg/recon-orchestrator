@@ -279,3 +279,56 @@ def test_local_snapshot_rejects_network_authorization_flag(tmp_path):
             services=[],
             authorization_confirmed=True,
         )
+
+
+
+def test_inventory_stores_and_reads_cpe_evidence(tmp_path):
+    import hashlib
+
+    store = SFStore(tmp_path / "sf.sqlite3")
+    session = store.create_session("خدمة مع CPE")
+    store.import_inventory(
+        session["id"],
+        source_name="Nmap",
+        source_type="authorized-scan",
+        sha256=hashlib.sha256(b"cpe-import").hexdigest(),
+        authorization_confirmed=True,
+        assets=[{"ip": "192.168.8.10", "state": "up"}],
+        services=[{
+            "ip": "192.168.8.10",
+            "protocol": "tcp",
+            "port": 80,
+            "state": "open",
+            "name": "http",
+            "product": "Apache httpd",
+            "version": "2.4.49",
+            "cpes": [
+                "cpe:2.3:a:apache:http_server:2.4.49:*:*:*:*:*:*:*",
+                "cpe:/a:apache:http_server:2.4.49",
+            ],
+        }],
+    )
+    service = store.list_services(session["id"])[0]
+    assert service["cpes"] == [
+        "cpe:2.3:a:apache:http_server:2.4.49:*:*:*:*:*:*:*",
+        "cpe:/a:apache:http_server:2.4.49",
+    ]
+    assert service["cpe_last_seen"]
+
+
+def test_old_services_table_migrates_cpe_columns(tmp_path):
+    import sqlite3
+
+    path = tmp_path / "old.sqlite3"
+    store = SFStore(path)
+    connection = sqlite3.connect(path)
+    connection.execute("ALTER TABLE services DROP COLUMN cpe_last_seen")
+    connection.execute("ALTER TABLE services DROP COLUMN cpes_json")
+    connection.commit()
+    connection.close()
+
+    SFStore(path)
+    connection = sqlite3.connect(path)
+    columns = {row[1] for row in connection.execute("PRAGMA table_info(services)")}
+    connection.close()
+    assert {"cpes_json", "cpe_last_seen"} <= columns
