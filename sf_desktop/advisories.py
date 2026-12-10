@@ -340,60 +340,13 @@ def lookup_exact_cpe(
     *,
     fetcher: Callable[[str, dict[str, str]], bytes] = _json_fetcher,
     api_key: str | None = None,
-    kev_payload: dict[str, Any] | None = None,
-) -> dict[str, Any]:
-    """Query NVD for one exact CPE and enrich returned CVEs with CISA KEV status.
-
-    This sends only the CPE identifier to public reference services. It does not
-    send target IPs, network ranges, hostnames, session identifiers or outputs.
-    """
-    exact_cpe = validate_exact_cpe23(cpe)
-    headers = {
-        "Accept": "application/json",
-        "User-Agent": "SF-Desktop/0.5 defensive vulnerability correlation",
-    }
-    key = (api_key or os.environ.get("NVD_API_KEY") or "").strip()
-    if key:
-        headers["apiKey"] = key
-    query = urlencode({"cpeName": exact_cpe, "resultsPerPage": MAX_CVE_RESULTS})
-    nvd_url = f"{NVD_CVE_API}?{query}"
-    try:
-        nvd_raw = fetcher(nvd_url, headers)
-        nvd_payload = json.loads(nvd_raw.decode("utf-8"))
-    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
-        raise AdvisoryLookupError(f"استجابة NVD ليست JSON صالحاً: {exc}") from exc
-    except (OSError, ValueError, AdvisoryLookupError) as exc:
-        if isinstance(exc, AdvisoryLookupError):
-            raise
-        raise AdvisoryLookupError(f"تعذر جلب بيانات NVD: {exc}") from exc
-
-    kev_index: dict[str, dict[str, Any]] | None = None
-    kev_version = None
-    kev_date = None
-    kev_warning = None
-    if kev_payload is not None:
-        try:
-            kev_index = parse_cisa_kev(kev_payload)
-            kev_version = str(kev_payload.get("catalogVersion") or "")[:80]
-            kev_date = str(kev_payload.get("dateReleased") or "")[:40]
-        except AdvisoryLookupError as exc:
-            kev_warning = f"تعذر تفسير مؤشر CISA KEV؛ حالة الاستغلال تبقى غير معروفة: {exc}"
-    else:
-        try:
-            kev_raw = fetcher(
-                CISA_KEV_FEED,
-                {"Accept": "application/json", "User-Agent": "SF-Desktop/0.5 defensive vulnerability correlation"},
-            )
-            kev_payload_loaded = json.loads(kev_raw.decode("utf-8"))
-            kev_index = parse_cisa_kev(kev_payload_loaded)
-            kev_version = str(kev_payload_loaded.get("catalogVersion") or "")[:80]
-            kev_date = str(kev_payload_loaded.get("dateReleased") or "")[:40]
-        except (OSError, ValueError, UnicodeDecodeError, json.JSONDecodeError, AdvisoryLookupError) as exc:
-            kev_warning = f"تعذر تحديث مؤشر CISA KEV؛ حالة الاستغلال تبقى غير معروفة: {exc}"
+    clean_kev_index = kev_index
+    kev_version = str(kev_catalog_version or "")[:80] or None
+    kev_date = str(kev_catalog_date or "")[:40] or None
 
     timestamp = str(nvd_payload.get("timestamp") or "")[:40] or utc_now()
     results = parse_nvd_cpe_response(
-        exact_cpe, nvd_payload, kev_index=kev_index,
+        exact_cpe, nvd_payload, kev_index=clean_kev_index,
         nvd_timestamp=timestamp,
         kev_catalog_version=kev_version,
         kev_catalog_date=kev_date,
