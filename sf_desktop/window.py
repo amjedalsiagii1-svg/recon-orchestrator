@@ -1370,52 +1370,139 @@ class MainWindow(QMainWindow):
             return
         self.remediation_table.setRowCount(0)
         observations: list[dict[str, str]] = []
-        for run in self.store.list_command_runs(self.session_id):
-            if run.get("check_id") not in {"service.http-head", "service.https-head"}:
+        supported_checks = {
+            "service.http-head", "service.https-head",
+            "service.ssh-banner", "service.ftp-banner",
+            "service.smtp-banner", "service.dns-query",
+        }
+        runs = self.store.list_command_runs(self.session_id)
+        for run in runs:
+            check_id = str(run.get("check_id") or "")
+            if check_id not in supported_checks:
                 continue
+
+            target = run.get("target") or "غير محدد"
             if run.get("status") != "success":
                 observations.append({
-                    "asset": run.get("target") or "غير محدد",
+                    "asset": target,
                     "observation": f"فشل التحقق البروتوكولي ({run.get('status')})",
                     "meaning": run.get("interpretation") or "نتيجة غير مكتملة.",
-                    "action": run.get("next_step") or "راجع stderr والمهلة ثم أعد التحقق بعد فحص الإعداد.",
-                    "verify": "أعد نفس اختبار HEAD بعد معالجة سبب الفشل، وتأكد من ظهور استجابة قابلة للتفسير.",
+                    "action": run.get("next_step") or "راجع stderr والمهلة والمسار ثم أعد التحقق بعد معالجة السبب.",
+                    "verify": (
+                        "بعد معالجة السبب التشغيلي، أعد نفس الفحص المحدود وتأكد من اكتمال العملية "
+                        "وظهور استجابة قابلة للتفسير. لا تعتبر timeout نتيجة أمنية."
+                    ),
                 })
                 continue
 
             output = str(run.get("stdout") or "")
-            headers = {}
-            for line in output.splitlines():
-                if ":" in line and not line.startswith("SF_"):
-                    name, value = line.split(":", 1)
-                    if name and all(ch.isalnum() or ch == "-" for ch in name):
-                        headers[name.strip().lower()] = value.strip()
-            scheme = "https" if run["check_id"] == "service.https-head" else "http"
-            server = headers.get("server")
-            status_marker = next(
-                (line.partition(":")[2].strip() for line in output.splitlines()
-                 if line.startswith("SF_HTTP_STATUS:")),
-                "غير معروف",
-            )
-            observations.append({
-                "asset": run.get("target") or "غير محدد",
-                "observation": f"استجابة {scheme.upper()} برمز {status_marker}",
-                "meaning": (
-                    "قراءة ترويسات فقط؛ رمز HTTP والترويسات لا تثبت وحدها وجود ثغرة."
-                    + (f" الخادم أعلن عن Server: {server}." if server else " لم تظهر ترويسة Server.")
-                ),
-                "action": (
-                    "طابق الترويسات مع متطلبات التطبيق وخط أساس المؤسسة. لا تعتبر غياب ترويسة واحدة "
-                    "ثغرة مؤكدة ولا تكشف إصداراً حساساً دون تقدير أثره."
-                ),
-                "verify": (
-                    "بعد أي تعديل معتمد، أعد طلب HEAD وتحقق من وجود الترويسة المطلوبة "
-                    "ومن أن التطبيق ما زال يعمل كما ينبغي."
-                ),
-            })
+            if check_id in {"service.http-head", "service.https-head"}:
+                headers = {}
+                for line in output.splitlines():
+                    if ":" in line and not line.startswith("SF_"):
+                        name, value = line.split(":", 1)
+                        if name and all(ch.isalnum() or ch == "-" for ch in name):
+                            headers[name.strip().lower()] = value.strip()
+                scheme = "https" if check_id == "service.https-head" else "http"
+                server = headers.get("server")
+                status_marker = next(
+                    (line.partition(":")[2].strip() for line in output.splitlines()
+                     if line.startswith("SF_HTTP_STATUS:")),
+                    "غير معروف",
+                )
+                observations.append({
+                    "asset": target,
+                    "observation": f"استجابة {scheme.upper()} برمز {status_marker}",
+                    "meaning": (
+                        "قراءة ترويسات فقط؛ رمز HTTP والترويسات لا تثبت وحدها وجود ثغرة."
+                        + (f" الخادم أعلن عن Server: {server}." if server else " لم تظهر ترويسة Server.")
+                    ),
+                    "action": (
+                        "طابق الترويسات مع متطلبات التطبيق وخط أساس المؤسسة. لا تعتبر غياب ترويسة واحدة "
+                        "ثغرة مؤكدة ولا تكشف إصداراً حساساً دون تقدير أثره."
+                    ),
+                    "verify": (
+                        "بعد أي تعديل معتمد، أعد طلب HEAD وتحقق من الترويسات ورمز الحالة "
+                        "ومن استمرار التطبيق بالعمل كما ينبغي."
+                    ),
+                })
+            elif check_id == "service.ssh-banner":
+                banner = next(
+                    (line.strip() for line in output.splitlines()
+                     if line.strip().startswith(("SSH-2.0-", "SSH-1.99-"))),
+                    None,
+                )
+                observations.append({
+                    "asset": target,
+                    "observation": f"تعريف SSH المرصود: {banner or 'لم يظهر Banner قابل للتحليل'}",
+                    "meaning": (
+                        "Banner تعريف أولي يرسله الخادم. لا يثبت وحده إصدار حزمة SSH المثبتة "
+                        "ولا يثبت انطباق CVE."
+                    ),
+                    "action": (
+                        "طابق التعريف مع مخزون الحزم أو وثائق المورّد من مصدر موثوق. "
+                        "راجع سياسات الخوارزميات من إعداد الخدمة وخط الأساس المعتمد؛ لا تنفذ محاولة مصادقة."
+                    ),
+                    "verify": (
+                        "بعد تعديل إعداد SSH من مالك النظام، أعد قراءة Banner وقارن النتيجة، "
+                        "ثم تحقق من أن الوصول الإداري المصرح ما زال يعمل."
+                    ),
+                })
+            elif check_id in {"service.ftp-banner", "service.smtp-banner"}:
+                label = "FTP" if check_id == "service.ftp-banner" else "SMTP"
+                banner = next((line.strip() for line in output.splitlines() if line.strip()), None)
+                expected_greeting = bool(banner and banner.startswith("220"))
+                observations.append({
+                    "asset": target,
+                    "observation": f"رسالة ترحيب {label}: {banner or 'لم تظهر رسالة ترحيب'}",
+                    "meaning": (
+                        f"استجاب المنفذ باتصال {label} أولي. رسالة 220 دليل على الترحيب بالبروتوكول فقط؛ "
+                        "لا تعني السماح بالمصادقة ولا تثبت أمان النقل."
+                        if expected_greeting else
+                        f"لم تظهر رسالة ترحيب {label} بالشكل المتوقع؛ اتصال TCP المكتمل لا يثبت أن البروتوكول سليم."
+                    ),
+                    "action": (
+                        "راجع مع مالك الخدمة الحاجة إلى البروتوكول وسياسة التشفير. في FTP راجع تعطيل "
+                        "النقل غير المشفر أو اعتماد بديل مشفر مناسب؛ في SMTP راجع سياسة STARTTLS. "
+                        "لا ترسل كلمات مرور أو رسائل اختبار."
+                    ),
+                    "verify": (
+                        f"بعد تطبيق التغيير المعتمد، أعد قراءة رسالة {label} وتحقق من أن الخدمة تعرض "
+                        "السياسة المقصودة دون إرسال بيانات اعتماد أو إجراء تغيير على الخادم."
+                    ),
+                })
+            elif check_id == "service.dns-query":
+                header = next(
+                    (line for line in output.splitlines() if "status:" in line),
+                    "",
+                )
+                dns_status = header.partition("status:")[2].split(",", 1)[0].strip() or "غير معروف"
+                meanings = {
+                    "NOERROR": "أعاد خادم DNS استجابة NOERROR؛ افحص ANSWER SECTION وسياسة الخدمة.",
+                    "REFUSED": "رفض الخادم الاستعلام وفق سياسة الوصول؛ قد يكون ذلك متوقعاً لخادم سلطوي.",
+                    "SERVFAIL": "تعذر إكمال الاستعلام؛ قد تكون المشكلة في إعداد الخادم أو مصدر upstream.",
+                    "NXDOMAIN": "أفاد الخادم أن الاسم المطلوب غير موجود؛ هذه استجابة DNS وليست فشلاً في الاتصال.",
+                }
+                observations.append({
+                    "asset": target,
+                    "observation": f"نتيجة استعلام DNS عبر TCP: {dns_status}",
+                    "meaning": meanings.get(
+                        dns_status,
+                        "استجاب الخادم بحالة DNS تحتاج إلى تفسير حسب وظيفته وسياسة مالكه.",
+                    ),
+                    "action": (
+                        "قارن حالة الاستجابة مع وظيفة الخادم: المحلل العودي يختلف عن الخادم السلطوي. "
+                        "راجع السجلات وإعدادات upstream عند SERVFAIL؛ ولا تعتبر REFUSED مشكلة إذا كانت السياسة تتطلبه."
+                    ),
+                    "verify": (
+                        "بعد أي تعديل معتمد، أعد سؤال DNS نفسه مرة واحدة عبر TCP وقارن رمز الاستجابة "
+                        "والجواب بالسياسة المطلوبة."
+                    ),
+                })
+
         if not observations:
             self.remediation_status.setText(
-                "لا توجد نتائج تحقق بروتوكولي في الجلسة بعد. نفّذ تحققاً على خدمة مفتوحة أولاً."
+                "لا توجد نتائج تحقق بروتوكولي في الجلسة بعد. نفّذ تحققاً محدوداً على خدمة مفتوحة أولاً."
             )
             return
 
