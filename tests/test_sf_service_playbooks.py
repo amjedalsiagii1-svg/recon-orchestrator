@@ -134,3 +134,38 @@ def test_unknown_service_is_not_guessed_from_its_port_number():
     assert plan["status"] == "unsupported"
     assert plan["command"] is None
     assert "لن يولّد SF أمراً عاماً اعتماداً على رقم المنفذ فقط" in plan["purpose"]
+
+
+
+def test_playbook_switches_from_recommendation_to_exact_executed_command():
+    service = _service("http", 8080)
+    route = _route_run()
+    executed = {
+        "id": 42,
+        "check_id": "service.http-head",
+        "target": f"{TARGET}:8080",
+        "status": "success",
+        "started_at": "2026-12-10T01:05:00+00:00",
+        "finished_at": "2026-12-10T01:05:01+00:00",
+        "duration_ms": 1000,
+        "return_code": 0,
+        "interpretation": "رمز HTTP: 200.",
+        "next_step": "راجع الترويسات.",
+        "argv": ["/usr/bin/curl", "--head", "--url", "http://192.168.8.10:8080/"],
+    }
+    plan = build_service_playbooks([service], [route, executed])[0]
+
+    assert plan["executed"] is True
+    assert plan["status"] == "executed-success"
+    assert plan["execution"]["run_id"] == 42
+    assert plan["display_command"].startswith("/usr/bin/curl ")
+    assert plan["execution"]["return_code"] == 0
+
+
+def test_unknown_service_stays_unsupported_even_without_route():
+    plan = build_service_playbooks(
+        [_service("unknown", 22)],
+        [],
+    )[0]
+    assert plan["status"] == "unsupported"
+    assert plan["command"] is None
