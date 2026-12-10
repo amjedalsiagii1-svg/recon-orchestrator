@@ -165,11 +165,12 @@ Implemented and covered by the current workflow/tests:
 - Output redaction, output size limits, timeouts, status classification, structured output interpretation and next-step guidance.
 - HTTP/HTTPS HEAD verification limited to services previously observed open in the same session.
 - HTML rendering of the actual command, expected output, stdout/stderr, exit code, interpretation, remediation notes and next step.
+- Evidence-driven, **not executed automatically**, protocol playbooks for observed authorized TCP services named HTTP/HTTPS, SSH, FTP, SMTP and DNS. Each playbook includes the source-bound command preview where supported, prerequisites, expected success output, common failure signatures and recovery, plus the next action after success or failure. These plans are kept separate from the execution ledger and do not use port-only service guesses.
 
 Not yet complete:
 
 - Broad interface-aware multi-method discovery (mDNS/SSDP/NetBIOS) with strict packet-transmission-time interface/scope enforcement.
-- Dedicated service verification modules beyond HTTP/HTTPS HEAD.
+- Automated service verification execution beyond HTTP/HTTPS HEAD. The new SSH/FTP/SMTP/DNS playbooks are recommendations only; they are not represented as completed checks.
 - Reliable CPE/version-range vulnerability matching and advisory-data synchronization.
 - Per-finding post-remediation checks that execute and record a fresh verification.
 - Full report coverage scoring for all service and advisory sources.
