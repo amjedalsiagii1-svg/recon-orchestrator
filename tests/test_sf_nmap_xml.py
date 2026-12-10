@@ -94,3 +94,30 @@ def test_live_discovery_can_represent_zero_hosts_without_claiming_empty_network(
             source_name="empty.xml",
             scope=scope,
         )
+
+
+
+def test_importer_preserves_cpe_evidence_from_service_attribute_and_child():
+    scope = ScopePolicy.from_values(["192.168.8.0/24"])
+    raw = b"""<nmaprun>
+      <host>
+        <status state="up"/>
+        <address addr="192.168.8.10" addrtype="ipv4"/>
+        <ports>
+          <port protocol="tcp" portid="80">
+            <state state="open"/>
+            <service name="http" product="Apache httpd" version="2.4.49"
+                     cpe="cpe:2.3:a:apache:http_server:2.4.49:*:*:*:*:*:*:*">
+              <cpe>cpe:2.3:a:apache:http_server:2.4.49:*:*:*:*:*:*:*</cpe>
+              <cpe>cpe:/a:apache:http_server:2.4.49</cpe>
+            </service>
+          </port>
+        </ports>
+      </host>
+    </nmaprun>"""
+    result = parse_nmap_xml(raw, source_name="cpe.xml", scope=scope)
+
+    assert result.services[0].cpes == (
+        "cpe:2.3:a:apache:http_server:2.4.49:*:*:*:*:*:*:*",
+        "cpe:/a:apache:http_server:2.4.49",
+    )
