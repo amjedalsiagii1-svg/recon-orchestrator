@@ -153,6 +153,14 @@ class SFStore:
                     FOREIGN KEY(source_import_id) REFERENCES imports(id)
                 );
 
+                CREATE TABLE IF NOT EXISTS advisory_cache (
+                    cache_key TEXT PRIMARY KEY,
+                    source TEXT NOT NULL,
+                    fetched_at TEXT NOT NULL,
+                    sha256 TEXT NOT NULL,
+                    payload_json TEXT NOT NULL
+                );
+
                 CREATE TABLE IF NOT EXISTS command_runs (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
                     session_id TEXT NOT NULL,
@@ -878,6 +886,82 @@ class SFStore:
             return [dict(row) for row in rows]
         except sqlite3.Error as exc:
             raise StoreError(f"تعذر قراءة سجل الأصول: {exc}") from exc
+
+    def get_advisory_cache(self, cache_key: str) -> dict[str, Any] | None:
+        """Return a locally cached advisory response; freshness is decided by the caller."""
+        clean_key = self._clean_text(cache_key, "مفتاح ذاكرة المراجع", 600)
+        try:
+            with self._connect() as connection:
+                row = connection.execute(
+                    "SELECT cache_key, source, fetched_at, sha256, payload_json "
+                    "FROM advisory_cache WHERE cache_key=?",
+                    (clean_key,),
+                ).fetchone()
+            if row is None:
+                return None
+            try:
+                payload = json.loads(row["payload_json"])
+            except (TypeError, json.JSONDecodeError):
+                return None
+            return {
+                "cache_key": row["cache_key"],
+                "source": row["source"],
+                "fetched_at": row["fetched_at"],
+                "sha256": row["sha256"],
+                "payload": payload,
+            }
+        except sqlite3.Error as exc:
+            raise StoreError(f"تعذر قراءة ذاكرة المراجع: {exc}") from exc
+
+    def set_advisory_cache(
+        self,
+        cache_key: str,
+        *,
+        source: str,
+        fetched_at: str,
+        payload: Any,
+    ) -> dict[str, Any]:
+        """Store bounded, source-labelled external advisory data locally."""
+        import hashlib
+        import re
+
+        clean_key = self._clean_text(cache_key, "مفتاح ذاكرة المراجع", 600)
+        clean_source = self._clean_text(source, "مصدر المراجع", 300)
+        clean_fetched = self._clean_text(fetched_at, "وقت جلب المراجع", 64)
+        try:
+            encoded = json.dumps(
+                payload, ensure_ascii=False, sort_keys=True,
+                separators=(",", ":"), allow_nan=False,
+            )
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"بيانات المراجع غير قابلة للتخزين: {exc}") from exc
+        if len(encoded.encode("utf-8")) > 8 * 1024 * 1024:
+            raise ValueError("حجم بيانات المراجع يتجاوز الحد الآمن (8 MB)")
+        digest = hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+        if not re.fullmatch(r"[a-f0-9]{64}", digest):
+            raise ValueError("بصمة بيانات المراجع غير صالحة")
+        try:
+            with self._connect() as connection:
+                connection.execute(
+                    """
+                    INSERT INTO advisory_cache(cache_key, source, fetched_at, sha256, payload_json)
+                    VALUES (?, ?, ?, ?, ?)
+                    ON CONFLICT(cache_key) DO UPDATE SET
+                        source=excluded.source,
+                        fetched_at=excluded.fetched_at,
+                        sha256=excluded.sha256,
+                        payload_json=excluded.payload_json
+                    """,
+                    (clean_key, clean_source, clean_fetched, digest, encoded),
+                )
+            return {
+                "cache_key": clean_key,
+                "source": clean_source,
+                "fetched_at": clean_fetched,
+                "sha256": digest,
+            }
+        except sqlite3.Error as exc:
+            raise StoreError(f"تعذر حفظ ذاكرة المراجع: {exc}") from exc
 
     def list_services(self, session_id: str) -> list[dict[str, Any]]:
         clean_id = self._clean_text(session_id, "معرّف الجلسة", 32)
