@@ -143,6 +143,8 @@ class SFStore:
                     product TEXT,
                     version TEXT,
                     extra_info TEXT,
+                    cpes_json TEXT NOT NULL DEFAULT '[]',
+                    cpe_last_seen TEXT,
                     source_import_id INTEGER NOT NULL,
                     first_seen TEXT NOT NULL,
                     last_seen TEXT NOT NULL,
@@ -206,6 +208,18 @@ class SFStore:
             if "authorization_recorded_at" not in import_columns:
                 connection.execute(
                     "ALTER TABLE imports ADD COLUMN authorization_recorded_at TEXT"
+                )
+
+            service_columns = {
+                row["name"] for row in connection.execute("PRAGMA table_info(services)")
+            }
+            if "cpes_json" not in service_columns:
+                connection.execute(
+                    "ALTER TABLE services ADD COLUMN cpes_json TEXT NOT NULL DEFAULT '[]'"
+                )
+            if "cpe_last_seen" not in service_columns:
+                connection.execute(
+                    "ALTER TABLE services ADD COLUMN cpe_last_seen TEXT"
                 )
 
             # Existing installations may have an older CHECK constraint that
@@ -508,6 +522,16 @@ class SFStore:
             if key in seen_services:
                 raise ValueError("تتكرر خدمة على نفس الأصل والبروتوكول والمنفذ")
             seen_services.add(key)
+            raw_cpes = item.get("cpes", ())
+            if raw_cpes is None:
+                raw_cpes = ()
+            if not isinstance(raw_cpes, (list, tuple)) or len(raw_cpes) > 8:
+                raise ValueError("قائمة CPE للخدمة غير صالحة")
+            cpe_values: list[str] = []
+            for raw_cpe in raw_cpes:
+                cpe_value = optional_text(raw_cpe, "CPE", 500)
+                if cpe_value and cpe_value not in cpe_values:
+                    cpe_values.append(cpe_value)
             normalized_services.append({
                 "ip": ip_value,
                 "protocol": protocol,
@@ -517,6 +541,7 @@ class SFStore:
                 "product": optional_text(item.get("product"), "المنتج", 160),
                 "version": optional_text(item.get("version"), "الإصدار", 120),
                 "extra_info": optional_text(item.get("extra_info"), "معلومات إضافية", 500),
+                "cpes": cpe_values,
             })
 
         now = _now()
@@ -596,19 +621,30 @@ class SFStore:
                         connection.execute(
                             "UPDATE services SET state=?, name=COALESCE(?, name), "
                             "product=COALESCE(?, product), version=COALESCE(?, version), "
-                            "extra_info=COALESCE(?, extra_info), source_import_id=?, last_seen=? "
-                            "WHERE id=?",
-                            (item["state"], item["name"], item["product"], item["version"],
-                             item["extra_info"], import_id, now, int(existing["id"])),
+                            "extra_info=COALESCE(?, extra_info), cpes_json=?, cpe_last_seen=?, "
+                            "source_import_id=?, last_seen=? WHERE id=?",
+                            (
+                                item["state"], item["name"], item["product"], item["version"],
+                                item["extra_info"],
+                                json.dumps(item["cpes"], ensure_ascii=False, separators=(",", ":")),
+                                now if item["cpes"] else None,
+                                import_id, now, int(existing["id"]),
+                            ),
                         )
                     else:
                         connection.execute(
                             "INSERT INTO services(asset_id, protocol, port, state, name, "
-                            "product, version, extra_info, source_import_id, first_seen, last_seen) "
-                            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                            (asset_id, item["protocol"], item["port"], item["state"],
-                             item["name"], item["product"], item["version"],
-                             item["extra_info"], import_id, now, now),
+                            "product, version, extra_info, cpes_json, cpe_last_seen, "
+                            "source_import_id, first_seen, last_seen) "
+                            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                            (
+                                asset_id, item["protocol"], item["port"], item["state"],
+                                item["name"], item["product"], item["version"],
+                                item["extra_info"],
+                                json.dumps(item["cpes"], ensure_ascii=False, separators=(",", ":")),
+                                now if item["cpes"] else None,
+                                import_id, now, now,
+                            ),
                         )
                 connection.execute(
                     "UPDATE sessions SET updated_at=? WHERE id=?", (now, clean_id)
@@ -849,14 +885,22 @@ class SFStore:
             with self._connect() as connection:
                 rows = connection.execute(
                     "SELECT s.id, a.ip, a.hostname, s.protocol, s.port, s.state, "
-                    "s.name, s.product, s.version, s.extra_info, s.first_seen, "
-                    "s.last_seen, i.source_name, i.source_type "
+                    "s.name, s.product, s.version, s.extra_info, s.cpes_json, "
+                    "s.cpe_last_seen, s.first_seen, s.last_seen, i.source_name, i.source_type "
                     "FROM services s JOIN assets a ON a.id=s.asset_id "
                     "JOIN imports i ON i.id=s.source_import_id "
                     "WHERE a.session_id=? ORDER BY a.ip, s.protocol, s.port",
                     (clean_id,),
                 ).fetchall()
-            return [dict(row) for row in rows]
+            result: list[dict[str, Any]] = []
+            for row in rows:
+                item = dict(row)
+                try:
+                    item["cpes"] = json.loads(item.pop("cpes_json", "[]"))
+                except (TypeError, json.JSONDecodeError):
+                    item["cpes"] = []
+                result.append(item)
+            return result
         except sqlite3.Error as exc:
             raise StoreError(f"تعذر قراءة سجل الخدمات: {exc}") from exc
 
