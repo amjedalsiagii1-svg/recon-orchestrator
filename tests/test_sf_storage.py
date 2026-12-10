@@ -332,3 +332,37 @@ def test_old_services_table_migrates_cpe_columns(tmp_path):
     columns = {row[1] for row in connection.execute("PRAGMA table_info(services)")}
     connection.close()
     assert {"cpes_json", "cpe_last_seen"} <= columns
+
+
+def test_advisory_cache_round_trip_keeps_source_timestamp_and_hash(tmp_path):
+    store = SFStore(tmp_path / "sf.sqlite3")
+    stored = store.set_advisory_cache(
+        "nvd-cpe:cpe:2.3:a:apache:http_server:2.4.49:*:*:*:*:*:*:*",
+        source="NVD CVE API 2.0 exact CPE lookup",
+        fetched_at="2026-12-10T02:00:00+00:00",
+        payload={"candidate_count": 1, "results": [{"cve_id": "CVE-2021-41773"}]},
+    )
+    loaded = store.get_advisory_cache(stored["cache_key"])
+    assert loaded is not None
+    assert loaded["source"] == "NVD CVE API 2.0 exact CPE lookup"
+    assert loaded["fetched_at"] == "2026-12-10T02:00:00+00:00"
+    assert loaded["sha256"] == stored["sha256"]
+    assert loaded["payload"]["results"][0]["cve_id"] == "CVE-2021-41773"
+
+
+def test_advisory_cache_rejects_unbounded_or_non_json_payload(tmp_path):
+    store = SFStore(tmp_path / "sf.sqlite3")
+    with pytest.raises(ValueError, match="غير قابلة للتخزين"):
+        store.set_advisory_cache(
+            "invalid-json",
+            source="test",
+            fetched_at="2026-12-10T02:00:00+00:00",
+            payload=object(),
+        )
+    with pytest.raises(ValueError, match="8 MB"):
+        store.set_advisory_cache(
+            "too-large",
+            source="test",
+            fetched_at="2026-12-10T02:00:00+00:00",
+            payload={"large": "x" * (8 * 1024 * 1024)},
+        )
