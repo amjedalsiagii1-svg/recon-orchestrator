@@ -427,23 +427,19 @@ class MainWindow(QMainWindow):
         page, layout = _page()
         layout.addWidget(_label("التحقق البروتوكولي للخدمات المرصودة", "SectionTitle"))
         layout.addWidget(_label(
-            "التنفيذ الآلي المتاح حالياً هو HTTP/HTTPS HEAD فقط: لا ينزّل جسم الصفحة ولا يرسل بيانات دخول ولا يتبع التحويلات، "
-            "وفي HTTPS يبقى التحقق من الشهادة مفعّلاً. أسفل ذلك تظهر خطط قراءة أولية مقترحة لـHTTP وSSH وFTP وSMTP وDNS "
-            "بحسب الخدمات المرصودة؛ هذه الخطط لا تُنفّذ تلقائياً، وكل منها يوضح الأمر المتوقع وقيوده.",
+            "يدعم SF حالياً HTTP/HTTPS HEAD، وقراءة Banner لـSSH وFTP وSMTP، واستعلام DNS واحداً عبر TCP. "
+            "لا يرسل بيانات اعتماد أو أوامر بروتوكولية ذات أثر، ولا يتبع تحويلات HTTP، ويبقى التحقق من شهادة HTTPS مفعّلاً. "
+            "تُنفذ عملية واحدة للخدمة التي تختارها بعد التحقق من النطاق والمسار.",
             "Muted",
         ))
         row = QHBoxLayout()
         row.addWidget(_label("الخدمة المفتوحة", "SectionTitle"))
         self.verify_service_combo = QComboBox()
         row.addWidget(self.verify_service_combo, 1)
-        self.verify_scheme_combo = QComboBox()
-        self.verify_scheme_combo.addItem("HTTP", "http")
-        self.verify_scheme_combo.addItem("HTTPS", "https")
-        row.addWidget(self.verify_scheme_combo)
         layout.addLayout(row)
-        self.verify_http_button = QPushButton("تنفيذ تحقق HTTP HEAD")
+        self.verify_http_button = QPushButton("تنفيذ التحقق البروتوكولي المحدد")
         self.verify_http_button.setObjectName("ActionButton")
-        self.verify_http_button.clicked.connect(self._run_http_verification)
+        self.verify_http_button.clicked.connect(self._run_protocol_verification)
         layout.addWidget(self.verify_http_button)
         self.verification_table = _table(
             ["الهدف", "التحقق", "رمز الخروج", "التفسير", "الخطوة التالية"], max_height=360
@@ -1209,9 +1205,10 @@ class MainWindow(QMainWindow):
                 and service.get("state") == "open"
                 and service.get("ip") in self.selected_targets
             ):
-                data = (service["ip"], int(service["port"]))
+                service_name = str(service.get("name") or "unknown").strip().lower()
+                data = (service["ip"], int(service["port"]), service_name)
                 self.verify_service_combo.addItem(
-                    f"{service['ip']} · TCP/{service['port']} · {service.get('name') or 'خدمة غير محددة'}",
+                    f"{service['ip']} · TCP/{service['port']} · {service_name}",
                     data,
                 )
         if current:
@@ -1297,18 +1294,31 @@ class MainWindow(QMainWindow):
             "نُسخ الأمر المقترح إلى الحافظة. لم يتم تنفيذه؛ راجع متطلباته ومخرجاته المتوقعة أولاً."
         )
 
-    def _run_http_verification(self) -> None:
+    def _run_protocol_verification(self) -> None:
         if not self._require_authorized_scope():
             return
         selected = self.verify_service_combo.currentData()
         if not selected:
             self.verification_status.setText("لا توجد خدمة TCP مفتوحة مرصودة ومختارة للتحقق.")
             return
-        target, port = selected
+        target, port, service_name = selected
         try:
-            result = self._executor().run_http_head_check(
-                str(target), int(port), scheme=str(self.verify_scheme_combo.currentData())
-            )
+            if service_name in {"http", "http-alt", "http-proxy", "https", "ssl/http"}:
+                scheme = "https" if service_name in {"https", "ssl/http"} else "http"
+                result = self._executor().run_http_head_check(
+                    str(target), int(port), scheme=scheme
+                )
+            elif service_name in {"ssh", "ftp", "smtp", "domain", "dns"}:
+                kind = "dns" if service_name in {"domain", "dns"} else service_name
+                result = self._executor().run_service_metadata_check(
+                    str(target), int(port), service_kind=kind
+                )
+            else:
+                self.verification_status.setText(
+                    f"لا يوجد تحقق بروتوكولي معتمد للخدمة '{service_name}'. "
+                    "لا يستخدم SF أمراً عاماً اعتماداً على رقم المنفذ."
+                )
+                return
             self._refresh_verification_view()
             self.verification_status.setText(
                 f"{result.status}: {result.interpretation}\\n"
@@ -1318,12 +1328,17 @@ class MainWindow(QMainWindow):
             self.verification_status.setText(f"رفض أو تعذر التحقق: {exc}")
         self._refresh_execution_dependent_views()
 
+
     def _refresh_verification_view(self) -> None:
         if not hasattr(self, "verification_table") or not self.store or not self.session_id:
             return
         self.verification_table.setRowCount(0)
         for run in self.store.list_command_runs(self.session_id):
-            if run["check_id"] not in {"service.http-head", "service.https-head"}:
+            if run["check_id"] not in {
+                "service.http-head", "service.https-head",
+                "service.ssh-banner", "service.ftp-banner",
+                "service.smtp-banner", "service.dns-query",
+            }:
                 continue
             _cell(
                 self.verification_table,
