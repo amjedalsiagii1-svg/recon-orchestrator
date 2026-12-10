@@ -235,7 +235,7 @@ def _add_observed_http_service(store, session_id, target="192.168.8.10", port=80
             "protocol": "tcp",
             "port": port,
             "state": "open",
-            "name": "http",
+            "name": "https" if port == 8443 else "http",
             "product": None,
             "version": None,
             "extra_info": None,
