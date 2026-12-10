@@ -336,6 +336,50 @@ def build_service_playbooks(
                 impact="لا يوجد اتصال إضافي؛ لا تتوفر خطة تنفيذ آمنة مخصصة لهذا البروتوكول حالياً.",
             )
 
+        check_ids = {
+            "http": "service.http-head",
+            "http-alt": "service.http-head",
+            "http-proxy": "service.http-head",
+            "https": "service.https-head",
+            "ssl/http": "service.https-head",
+            "ssh": "service.ssh-banner",
+            "ftp": "service.ftp-banner",
+            "smtp": "service.smtp-banner",
+            "domain": "service.dns-query",
+            "dns": "service.dns-query",
+        }
+        expected_check = check_ids.get(name)
+        matching_runs = [
+            run for run in command_runs
+            if expected_check
+            and run.get("check_id") == expected_check
+            and run.get("target") in {target, f"{target}:{port}"}
+        ]
+        if matching_runs:
+            latest = matching_runs[-1]
+            execution_status = str(latest.get("status") or "running")
+            plan["executed"] = True
+            plan["execution"] = {
+                "run_id": latest.get("id"),
+                "status": execution_status,
+                "started_at": latest.get("started_at"),
+                "finished_at": latest.get("finished_at"),
+                "duration_ms": latest.get("duration_ms"),
+                "return_code": latest.get("return_code"),
+                "interpretation": latest.get("interpretation"),
+                "next_step": latest.get("next_step"),
+            }
+            if execution_status == "success":
+                plan["status"] = "executed-success"
+            elif execution_status == "running":
+                plan["status"] = "execution-incomplete"
+            elif execution_status == "timeout":
+                plan["status"] = "executed-timeout"
+            else:
+                plan["status"] = "executed-failed"
+        else:
+            plan["executed"] = False
+
         plans.append(plan)
 
     return plans
