@@ -226,6 +226,9 @@ def test_complete_scope_first_workflow_records_outputs_and_resumes(
         assert any(call and str(call[0]).endswith("curl") for call in calls)
         assert window.verification_table.rowCount() == 1
         assert "رمز HTTP: 200" in window.verification_table.item(0, 3).text()
+        assert "نُفّذ: نجاح العملية" in window.service_playbook_table.item(0, 4).text()
+        assert "/usr/bin/curl" in window.service_playbook_table.item(0, 2).text()
+        assert not window.copy_service_playbook_button.isEnabled()
 
         # Stage 7: create evidence-linked remediation notes, not automatic CVEs.
         window._analyze_session_evidence()
@@ -241,6 +244,8 @@ def test_complete_scope_first_workflow_records_outputs_and_resumes(
         assert "Nmap host discovery" in report_text
         assert "Nmap TCP services" in report_text
         assert "curl" in report_text
+        assert "الأمر الفعلي المسجل" in report_text
+        assert "نُفّذ بنجاح على مستوى العملية" in report_text
         assert "SF_HTTP_STATUS:200" in report_text
         assert "الخطوة التالية" in report_text
         window._run_quality_review()
