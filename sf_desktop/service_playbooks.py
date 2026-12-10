@@ -361,6 +361,7 @@ def build_service_playbooks(
             plan["executed"] = True
             plan["execution"] = {
                 "run_id": latest.get("id"),
+                "argv": list(latest.get("argv") or []),
                 "status": execution_status,
                 "started_at": latest.get("started_at"),
                 "finished_at": latest.get("finished_at"),
