@@ -81,16 +81,20 @@ UDP, exhaustive port sweeps, intrusive scripts and broad multi-host scans remain
 
 ### 6. Verify services and correlate vulnerabilities
 
-Checks are selected from the actual service evidence. Examples of low-impact protocol metadata checks include HTTP response headers, TLS certificate/protocol metadata, SSH identification strings, and service configuration metadata where safely available.
+Checks are selected from the actual service evidence. The currently implemented bounded checks are HTTP/HTTPS HEAD, SSH identification Banner only, FTP/SMTP initial greeting only, and one DNS A query over TCP. Each check is user-triggered, tied to an exact previously observed open TCP service from an authorized scan, and bound to the route-selected source IP. These are metadata observations only: no credentials, protocol commands, message submission, redirects, content downloads or exploit attempts are sent.
 
 For vulnerability correlation:
 
-- Match vendor, product, version and (where available) CPE—not port number.
-- Parse version constraints using source-defined affected ranges; do not compare arbitrary version strings lexicographically.
-- Keep the advisory source, source date, product match and affected-version rule with every candidate.
-- Distinguish candidate, supported, not applicable and unknown.
-- CVSS is a severity model, EPSS is an exploitation-probability signal, and KEV is an exploited-in-the-wild catalogue indicator. None of these proves that a specific observed service is affected.
+- Preserve CPE 2.3 names returned in the authorized Nmap service record. Only a complete CPE with a concrete part, vendor, product and version is eligible for a direct NVD query.
+- Query NVD's CVE API 2.0 by the exact `cpeName`; do not search by port or approximate product substring. The query sends the CPE value only, not target IPs, hostnames, session IDs or command output.
+- Enrich candidate CVE IDs with the CISA Known Exploited Vulnerabilities (KEV) catalogue. KEV status is a separate threat-priority indicator, not proof that the observed service is affected.
+- Keep the NVD timestamp, CISA catalogue version/date, CPE, CVSS vector/score, references, version bounds and configuration logic (AND/OR) with every candidate.
+- The current implementation labels all API results **CPE candidates requiring configuration review**. It does not automatically flatten AND/OR logic, infer distro backports, or claim that a banner proves the installed package version.
+- Distinguish candidate, supported, not applicable and unknown. In this version only candidate/unknown are generated automatically; a reviewer must validate package/build/configuration conditions before any item is upgraded to a finding.
+- CVSS is a severity model; KEV is an exploited-in-the-wild catalogue indicator. Neither proves that a specific observed service is affected.
 - A CVE becomes a finding only when observed product/version/configuration evidence supports applicability.
+
+Official reference interfaces: [NVD CVE API 2.0](https://nvd.nist.gov/developers/vulnerabilities) and [CISA KEV catalogue](https://www.cisa.gov/known-exploited-vulnerabilities-catalog).
 
 No exploit validation or credential attack is used to increase confidence.
 
@@ -163,15 +167,20 @@ Implemented and covered by the current workflow/tests:
 - Bounded Nmap host discovery and TCP connect/service-identification profiles gated by authorization and private/local scope.
 - Kernel route resolution before active scans; Nmap is bound to the selected egress interface and curl to the chosen local source address.
 - Output redaction, output size limits, timeouts, status classification, structured output interpretation and next-step guidance.
-- HTTP/HTTPS HEAD verification limited to services previously observed open in the same session.
+- HTTP/HTTPS HEAD, SSH Banner-only, FTP/SMTP greeting-only and single DNS-over-TCP metadata checks, all tied to the exact observed authorized service and route-selected source address.
+- Evidence-driven service-specific playbooks for HTTP/HTTPS, SSH, FTP, SMTP and DNS. They include prerequisites, expected success output, failure signatures/recovery and success/failure next steps. Proposed commands remain separate from commands actually executed.
+- Nmap CPE 2.3 capture and persistence in the service inventory, including migration of earlier SQLite databases.
+- User-triggered exact-CPE lookup through NVD CVE API 2.0 and local caching of the NVD response.
+- Local CISA KEV snapshot caching and enrichment of returned CVE candidates with catalog version/date and known-exploitation status.
+- Report cards that preserve CVSS source values, KEV state, CPE version bounds and AND/OR configuration context, while keeping every correlation marked as a candidate requiring review.
 - HTML rendering of the actual command, expected output, stdout/stderr, exit code, interpretation, remediation notes and next step.
-- Evidence-driven, **not executed automatically**, protocol playbooks for observed authorized TCP services named HTTP/HTTPS, SSH, FTP, SMTP and DNS. Each playbook includes the source-bound command preview where supported, prerequisites, expected success output, common failure signatures and recovery, plus the next action after success or failure. These plans are kept separate from the execution ledger and do not use port-only service guesses.
 
 Not yet complete:
 
 - Broad interface-aware multi-method discovery (mDNS/SSDP/NetBIOS) with strict packet-transmission-time interface/scope enforcement.
-- Automated service verification execution beyond HTTP/HTTPS HEAD. The new SSH/FTP/SMTP/DNS playbooks are recommendations only; they are not represented as completed checks.
-- Reliable CPE/version-range vulnerability matching and advisory-data synchronization.
+- Additional protocol verification modules (e.g. SMB/RDP/SNMP/TLS detail) and broader checks for each service family. Current checks are deliberately limited to the metadata actions listed above.
+- Full semantic matching of NVD applicability trees, distro package revisions/backports, vendor-specific build metadata and configuration prerequisites. NVD API results are candidates only.
+- Incremental/delta advisory synchronization, scheduled cache refresh, EPSS enrichment and a vendor-advisory/VEX pipeline.
 - Per-finding post-remediation checks that execute and record a fresh verification.
 - Full report coverage scoring for all service and advisory sources.
 
