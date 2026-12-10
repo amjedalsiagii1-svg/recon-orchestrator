@@ -1686,6 +1686,7 @@ class MainWindow(QMainWindow):
 
     def _refresh_execution_dependent_views(self) -> None:
         self._refresh_verification_view()
+        self._refresh_service_playbook_view()
         self._refresh_report_view()
 
     def _go_step(self, index: int) -> None:
